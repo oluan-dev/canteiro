@@ -1,0 +1,159 @@
+{
+  "name": "canteiro",
+  "displayName": "Canteiro",
+  "description": "Guias por pasta com sessões do Claude Code em painéis divisíveis.",
+  "version": "0.19.4",
+  "publisher": "oluan-dev",
+  "repository": "github:oluan-dev/canteiro",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.92.0"
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:canteiro"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "canteiro.abrir",
+        "title": "Abrir canteiro",
+        "category": "Canteiro",
+        "icon": "$(layout)"
+      },
+      {
+        "command": "canteiro.novo",
+        "title": "Novo canteiro",
+        "category": "Canteiro",
+        "icon": "$(add)"
+      },
+      {
+        "command": "canteiro.novoAoLado",
+        "title": "Novo canteiro ao lado",
+        "category": "Canteiro",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "canteiro.flutuar",
+        "title": "Janela flutuante deste canteiro",
+        "category": "Canteiro",
+        "icon": "$(multiple-windows)"
+      },
+      {
+        "command": "canteiro.renomear",
+        "title": "Renomear este canteiro",
+        "category": "Canteiro",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "canteiro.apagar",
+        "title": "Apagar um canteiro…",
+        "category": "Canteiro"
+      },
+      {
+        "command": "canteiro.novaGuia",
+        "title": "Abrir pasta neste canteiro…",
+        "category": "Canteiro",
+        "icon": "$(folder-opened)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "canteiro.abrir",
+          "group": "navigation@100",
+          "when": "activeWebviewPanelId != canteiro"
+        },
+        {
+          "command": "canteiro.flutuar",
+          "group": "navigation@99",
+          "when": "activeWebviewPanelId == canteiro"
+        },
+        {
+          "command": "canteiro.novaGuia",
+          "group": "navigation@100",
+          "when": "activeWebviewPanelId == canteiro"
+        },
+        {
+          "command": "canteiro.renomear",
+          "group": "navigation@101",
+          "when": "activeWebviewPanelId == canteiro"
+        },
+        {
+          "command": "canteiro.novo",
+          "group": "navigation@102",
+          "when": "activeWebviewPanelId == canteiro"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "canteiro.novaGuia",
+          "group": "navigation@30",
+          "when": "explorerResourceIsFolder"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "canteiro.abrir",
+        "key": "ctrl+alt+c"
+      },
+      {
+        "command": "canteiro.flutuar",
+        "key": "ctrl+alt+shift+c"
+      }
+    ],
+    "configuration": {
+      "title": "Canteiro",
+      "properties": {
+        "canteiro.comando": {
+          "type": "string",
+          "default": "claude",
+          "scope": "machine",
+          "description": "O que roda em cada sessão nova. Deixe vazio para abrir só o terminal."
+        },
+        "canteiro.continuar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ao restaurar uma sessão salva, voltar para a conversa que estava naquele painel em vez de começar do zero."
+        },
+        "canteiro.reabrir": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reabrir sozinho os canteiros que estavam abertos quando a janela foi fechada."
+        },
+        "canteiro.avisos": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mostrar aviso do VS Code quando uma sessão que você não está olhando termina de responder ou espera você."
+        },
+        "canteiro.som": {
+          "type": "boolean",
+          "default": true,
+          "description": "Tocar um bipe curto junto do aviso."
+        },
+        "canteiro.shell": {
+          "type": "string",
+          "default": "powershell.exe",
+          "scope": "machine",
+          "description": "Shell de cada sessão."
+        },
+        "canteiro.gaveta": {
+          "type": "boolean",
+          "default": true,
+          "description": "Abrir a gaveta lateral do VS Code junto com a janela. Precisa de Python com pywebview e pillow."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "assets": "node -e \"const f=require('fs');f.copyFileSync('node_modules/@xterm/xterm/lib/xterm.js','media/xterm.js');f.copyFileSync('node_modules/@xterm/xterm/css/xterm.css','media/xterm.css');f.copyFileSync('node_modules/@xterm/addon-fit/lib/addon-fit.js','media/addon-fit.js')\""
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.6.0",
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0"
+  }
+}

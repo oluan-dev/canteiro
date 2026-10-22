@@ -1,0 +1,6 @@
+node_modules/**
+test/**
+*.vsix
+.gitignore
+gaveta/__pycache__/**
+gaveta/.claude/**

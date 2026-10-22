@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Gaveta do VS Code</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body { font-family: "Segoe UI", system-ui, sans-serif; -webkit-user-select: none; cursor: default; }
+
+  /* a foto da tela atras do trilho; o blur faz o vidro */
+  #foto { position: absolute; top: 0; left: 0; filter: blur(18px) saturate(1.7) brightness(1.08); }
+
+  #trilho {
+    position: absolute; inset: 0;
+    background: rgba(255, 255, 255, .58);
+    border-left: 1px solid rgba(255, 255, 255, .9);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), -8px 0 22px rgba(31, 43, 66, .14);
+    display: flex; flex-direction: column; align-items: center;
+    padding: 8px 0; gap: 8px; box-sizing: border-box;
+  }
+  /* trilho na borda esquerda: a luz e a sombra trocam de lado */
+  body.esquerda #trilho {
+    border-left: 0; border-right: 1px solid rgba(255, 255, 255, .9);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 8px 0 22px rgba(31, 43, 66, .14);
+  }
+  #punho { opacity: .55; }
+  button {
+    width: 24px; height: 24px; padding: 0; border-radius: 7px; cursor: pointer;
+    display: grid; place-items: center;
+    border: 1px solid rgba(31, 43, 66, .1); background: rgba(255, 255, 255, .8); color: #4a5361;
+  }
+  button:hover { background: rgba(255, 255, 255, .95); }
+  button:focus-visible { outline: 2px solid #1559b0; outline-offset: 1px; }
+  button.azul { border: 0; background: #1559b0; color: #fff; box-shadow: 0 4px 10px rgba(21, 89, 176, .32); }
+  button.azul:hover { background: #124e9c; }
+  button[aria-pressed="true"] { background: rgba(21, 89, 176, .16); border-color: rgba(21, 89, 176, .35); color: #0f4486; }
+  .espaco { flex: 1; }
+  svg { display: block; }
+</style>
+</head>
+<body>
+<img id="foto" alt="">
+<div id="trilho">
+  <svg id="punho" width="10" height="10" viewBox="0 0 12 12" aria-hidden="true">
+    <g fill="#8e97a4"><circle cx="3" cy="2" r="1.1"/><circle cx="9" cy="2" r="1.1"/><circle cx="3" cy="6" r="1.1"/>
+      <circle cx="9" cy="6" r="1.1"/><circle cx="3" cy="10" r="1.1"/><circle cx="9" cy="10" r="1.1"/></g>
+  </svg>
+
+  <button id="abrir" class="azul" aria-label="Abrir o VS Code na gaveta">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M17.5 2.2 9.8 9.6 5.6 6.4l-1.8.9v9.4l1.8.9 4.2-3.2 7.7 7.4 3.2-1.5V3.7l-3.2-1.5zm.6 4.6v10.4l-5.4-5.2 5.4-5.2z"/>
+    </svg>
+  </button>
+
+  <div class="espaco"></div>
+
+  <button id="pino" aria-label="Travar a gaveta aberta" aria-pressed="false">
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M10 2l4 4-2.2.9-1.4 4.2-3.5-3.5-3.4 4.5 4.5-3.4L4.5 5.3l4.2-1.4z"/>
+    </svg>
+  </button>
+
+  <button id="recolher" aria-label="Recolher a gaveta">
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>
+  </button>
+</div>
+
+<script>
+  // o python manda a foto da tela que fica atras do trilho
+  function fundo(dado, esq, largura, topo) {
+    const f = document.getElementById('foto');
+    f.src = dado;
+    f.style.left = esq + 'px';
+    f.style.top = topo + 'px';
+    f.style.width = largura + 'px';
+  }
+
+  // o python diz de que lado da tela o trilho ficou
+  function lado(l) {
+    document.body.classList.toggle('esquerda', l === 'esquerda');
+    document.querySelector('#recolher svg path').setAttribute('d', l === 'esquerda' ? 'M10 3l-5 5 5 5' : 'M6 3l5 5-5 5');
+  }
+
+  function api() { return window.pywebview && window.pywebview.api; }
+
+  document.getElementById('abrir').onclick = () => api().abrir();
+  document.getElementById('recolher').onclick = () => api().recolher().then(() => {
+    document.getElementById('pino').setAttribute('aria-pressed', 'false');
+  });
+  document.getElementById('pino').onclick = (e) => api().prender().then(p => {
+    e.currentTarget.setAttribute('aria-pressed', p ? 'true' : 'false');
+  });
+
+  // sem menu de janela: Shift + clique direito fecha a gaveta de vez
+  document.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    if (e.shiftKey) api().sair();
+  });
+
+  window.addEventListener('pywebviewready', () => api().pronto());
+</script>
+</body>
+</html>

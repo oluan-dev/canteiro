@@ -1,0 +1,263 @@
+/* Cores vem do tema do VS Code (--vscode-*), com reserva para tema sem a chave. */
+:root {
+  --c-fundo: var(--vscode-editor-background, #1e1e1e);
+  --c-barra-guias: var(--vscode-editorGroupHeader-tabsBackground, #252526);
+  --c-guia: var(--vscode-tab-inactiveBackground, #2d2d2d);
+  --c-guia-ativa: var(--vscode-tab-activeBackground, #1e1e1e);
+  --c-texto: var(--vscode-foreground, #cccccc);
+  --c-texto-dim: var(--vscode-descriptionForeground, #9d9d9d);
+  --c-borda: var(--vscode-panel-border, #3c3c3c);
+  --c-destaque: var(--vscode-focusBorder, #007fd4);
+  --c-cabecalho: var(--vscode-sideBarSectionHeader-background, #252526);
+  --c-hover: var(--vscode-toolbar-hoverBackground, rgba(90, 93, 94, .31));
+  --c-perigo: var(--vscode-errorForeground, #f48771);
+  --c-botao: var(--vscode-button-background, #0e639c);
+  --c-botao-texto: var(--vscode-button-foreground, #ffffff);
+}
+
+html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
+body {
+  display: flex; flex-direction: column;
+  background: var(--c-fundo); color: var(--c-texto);
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+}
+body.arrastando-x, body.arrastando-x * { cursor: col-resize !important; user-select: none; }
+body.arrastando-y, body.arrastando-y * { cursor: row-resize !important; user-select: none; }
+
+svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+button { font: inherit; color: inherit; }
+button:focus-visible, .guia:focus-visible { outline: 1px solid var(--c-destaque); outline-offset: -1px; }
+
+/* ---------- guias ---------- */
+.guias {
+  flex: 0 0 auto; display: flex; align-items: stretch;
+  background: var(--c-barra-guias); border-bottom: 1px solid var(--c-borda);
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin;
+}
+.guia {
+  display: flex; align-items: center; gap: 6px;
+  padding: 0 6px 0 12px; height: 34px; cursor: pointer;
+  background: var(--c-guia); color: var(--c-texto-dim);
+  border-right: 1px solid var(--c-borda); border-top: 2px solid transparent;
+  white-space: nowrap; user-select: none;
+}
+.guia:hover { color: var(--c-texto); }
+.guia[aria-selected="true"] {
+  background: var(--c-guia-ativa); color: var(--c-texto);
+  border-top-color: var(--c-destaque);
+}
+.guia .qtd {
+  font-size: 11px; font-variant-numeric: tabular-nums; min-width: 16px; text-align: center;
+  padding: 1px 5px; border-radius: 8px; background: var(--c-hover);
+}
+.fechar-guia {
+  width: 22px; height: 22px; display: grid; place-items: center;
+  border: 0; border-radius: 4px; background: transparent; cursor: pointer;
+  opacity: 0; color: var(--c-texto-dim);
+}
+.guia:hover .fechar-guia, .guia[aria-selected="true"] .fechar-guia, .fechar-guia.armado { opacity: 1; }
+.fechar-guia:hover { background: var(--c-hover); color: var(--c-texto); }
+.guia[draggable="true"] { cursor: grab; }
+.guia.arrastada { opacity: .45; }
+.guia.antes { box-shadow: inset 2px 0 0 var(--c-destaque); }
+.guia.depois { box-shadow: inset -2px 0 0 var(--c-destaque); }
+.nova-guia {
+  flex: 0 0 auto; width: 34px; border: 0; background: transparent; cursor: pointer;
+  color: var(--c-texto-dim); font-size: 18px; line-height: 1;
+}
+.nova-guia:hover { background: var(--c-hover); color: var(--c-texto); }
+
+/* ---------- avisos ---------- */
+.ponto-aviso { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; display: none; }
+[data-aviso="respondeu"] .ponto-aviso { display: block; background: var(--vscode-notificationsInfoIcon-foreground, #3794ff); }
+[data-aviso="atencao"] .ponto-aviso {
+  display: block; background: var(--vscode-notificationsWarningIcon-foreground, #cca700);
+  animation: pulsar 1.2s ease-in-out infinite;
+}
+@keyframes pulsar { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { [data-aviso="atencao"] .ponto-aviso { animation: none; } }
+
+.barra .aviso { font-size: 11px; font-weight: 600; flex: 0 0 auto; }
+.sessao.aviso-respondeu { border-color: var(--vscode-notificationsInfoIcon-foreground, #3794ff); }
+.sessao.aviso-respondeu .aviso { color: var(--vscode-notificationsInfoIcon-foreground, #3794ff); }
+.sessao.aviso-atencao { border-color: var(--vscode-notificationsWarningIcon-foreground, #cca700); }
+.sessao.aviso-atencao .aviso { color: var(--vscode-notificationsWarningIcon-foreground, #cca700); }
+
+/* ---------- palco ---------- */
+.palco { flex: 1 1 auto; min-height: 0; position: relative; }
+.palco-guia { position: absolute; inset: 0; display: flex; padding: 4px; }
+.palco-guia > * { flex: 1 1 auto; }
+.palco-guia[hidden] { display: none; }
+
+.no { display: flex; min-width: 0; min-height: 0; }
+.no.linha { flex-direction: row; }
+.no.coluna { flex-direction: column; }
+
+.divisor { flex: 0 0 5px; position: relative; z-index: 1; }
+.no.linha > .divisor { cursor: col-resize; }
+.no.coluna > .divisor { cursor: row-resize; }
+.divisor:hover, body.arrastando-x .divisor:active, body.arrastando-y .divisor:active { background: var(--c-destaque); }
+
+/* ---------- sessao ---------- */
+.sessao {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  border: 1px solid var(--c-borda); overflow: hidden;
+}
+.sessao.ativa { border-color: var(--c-destaque); }
+.barra {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+  height: 26px; padding: 0 4px 0 10px;
+  background: var(--c-cabecalho); border-bottom: 1px solid var(--c-borda);
+  min-width: 0;
+}
+.barra .nome {
+  font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; cursor: text;
+}
+/* Nome que veio da pasta, ainda sem apelido proprio. */
+.barra .nome.herdado { color: var(--c-texto-dim); }
+.barra .nome.editando { flex: 1 1 auto; overflow: visible; }
+.campo-nome {
+  width: 100%; min-width: 60px; height: 18px; padding: 0 4px; font: inherit; font-size: 12px;
+  color: var(--vscode-input-foreground, var(--c-texto));
+  background: var(--vscode-input-background, var(--c-fundo));
+  border: 1px solid var(--c-destaque); border-radius: 3px; outline: 0;
+}
+.barra .estado { font-size: 11px; color: var(--c-texto-dim); flex: 0 0 auto; }
+.barra .estado.morta { color: var(--c-perigo); }
+.acoes { display: flex; gap: 1px; margin-left: auto; flex: 0 0 auto; }
+.acao {
+  height: 22px; min-width: 22px; padding: 0 3px; display: grid; place-items: center;
+  border: 0; border-radius: 4px; background: transparent; cursor: pointer;
+  color: var(--c-texto-dim);
+}
+.acao:hover { background: var(--c-hover); color: var(--c-texto); }
+.acao.armado, .fechar-guia.armado {
+  width: auto; padding: 0 6px; color: var(--c-perigo); font-size: 11px;
+}
+
+.term { flex: 1 1 auto; min-height: 0; min-width: 0; padding: 4px 0 0 6px; background: var(--vscode-terminal-background, var(--c-fundo)); }
+.term .xterm { height: 100%; }
+.term .xterm-viewport { scrollbar-width: thin; }
+
+/* ---------- rodape: modelo e esforco ---------- */
+.rodape {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 6px;
+  padding: 3px 6px; border-top: 1px solid var(--c-borda); background: var(--c-cabecalho);
+}
+.pilula {
+  height: 20px; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px;
+  border: 0; border-radius: 10px; cursor: pointer; font: inherit; font-size: 11.5px;
+  background: var(--c-hover); color: var(--c-texto); white-space: nowrap;
+}
+.pilula:hover { filter: brightness(1.15); }
+.pilula .meta { color: var(--c-texto-dim); }
+.pilula.incerto { opacity: .6; font-style: italic; }
+
+.menu {
+  position: fixed; z-index: 50; min-width: 240px; padding: 5px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background, #252526));
+  color: var(--vscode-menu-foreground, var(--c-texto));
+  border: 1px solid var(--vscode-menu-border, var(--c-borda)); border-radius: 6px;
+  box-shadow: 0 6px 22px var(--vscode-widget-shadow, rgba(0, 0, 0, .36));
+  font-size: 12.5px;
+}
+.menu-titulo {
+  margin: 4px 8px 4px; font-size: 10.5px; font-weight: 600; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--c-texto-dim);
+}
+.menu-op {
+  display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: transparent;
+  color: inherit; font: inherit; text-align: left; padding: 5px 8px; border-radius: 4px; cursor: pointer;
+}
+.menu-op:hover, .menu-op:focus-visible {
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground, #2a2d2e));
+  color: var(--vscode-menu-selectionForeground, inherit);
+}
+.menu-op .marca { width: 14px; color: var(--c-destaque); font-weight: 700; }
+.menu-familia {
+  display: grid; grid-template-columns: 56px repeat(3, 1fr); gap: 3px; align-items: center;
+  padding: 2px 4px;
+}
+.familia-nome { padding-left: 4px; color: var(--c-texto-dim); font-size: 12px; }
+.menu-familia button {
+  border: 0; border-radius: 4px; padding: 5px 0; cursor: pointer; font: inherit; font-size: 12px;
+  background: var(--c-hover); color: inherit; font-variant-numeric: tabular-nums;
+}
+.menu-familia button:hover { filter: brightness(1.2); }
+.menu-familia button[aria-pressed="true"] { background: var(--c-botao); color: var(--c-botao-texto); }
+.menu-sep { height: 1px; margin: 5px 4px; background: var(--vscode-menu-separatorBackground, var(--c-borda)); }
+.menu-grade { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; padding: 2px 4px 4px; }
+.menu-grade button {
+  border: 0; border-radius: 4px; padding: 5px 0; cursor: pointer; font: inherit; font-size: 11.5px;
+  background: var(--c-hover); color: inherit;
+}
+.menu-grade button[aria-pressed="true"] { background: var(--c-botao); color: var(--c-botao-texto); }
+.menu-nota { margin: 4px 8px 2px; font-size: 11px; color: var(--c-texto-dim); }
+
+.term.soltando { outline: 2px dashed var(--c-destaque); outline-offset: -4px; }
+
+/* ---------- vazio ---------- */
+.vazio {
+  position: absolute; inset: 0; display: grid; place-content: center; gap: 12px;
+  text-align: center; color: var(--c-texto-dim);
+}
+.vazio p { margin: 0; }
+.primario {
+  border: 0; border-radius: 2px; padding: 6px 14px; cursor: pointer;
+  background: var(--c-botao); color: var(--c-botao-texto);
+}
+.primario:hover { filter: brightness(1.1); }
+
+/* ---------- mover painel ---------- */
+.sessao.arrastada { opacity: .45; }
+.sessao { position: relative; }
+.sessao[data-zona]::after {
+  content: ''; position: absolute; pointer-events: none; z-index: 2;
+  background: var(--c-destaque); opacity: .25;
+  outline: 1px solid var(--c-destaque);
+}
+.sessao[data-zona="centro"]::after { inset: 0; }
+.sessao[data-zona="esquerda"]::after { top: 0; bottom: 0; left: 0; width: 50%; }
+.sessao[data-zona="direita"]::after { top: 0; bottom: 0; right: 0; width: 50%; }
+.sessao[data-zona="cima"]::after { left: 0; right: 0; top: 0; height: 50%; }
+.sessao[data-zona="baixo"]::after { left: 0; right: 0; bottom: 0; height: 50%; }
+
+/* Guia chamando atencao: o rotulo inteiro pisca, para achar de longe. */
+.guia[data-aviso="respondeu"] .nome {
+  color: var(--vscode-notificationsInfoIcon-foreground, #3794ff);
+  animation: piscar-guia 1.2s ease-in-out infinite;
+}
+.guia[data-aviso="atencao"] .nome {
+  color: var(--vscode-notificationsWarningIcon-foreground, #cca700); font-weight: 600;
+  animation: piscar-guia .9s ease-in-out infinite;
+}
+@keyframes piscar-guia { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .guia[data-aviso] .nome { animation: none; } }
+
+/* ---------- janela flutuante (PiP) ----------
+   Mesma pagina, so apertada: vale para a janela auxiliar e para o painel
+   dividido estreito. Sem modo nem flag: a largura decide. */
+@media (max-width: 560px) {
+  .palco-guia { padding: 0; }
+  .sessao { border-width: 0; }
+  .guia { height: 26px; padding: 0 4px 0 8px; gap: 4px; }
+  .guia .qtd { display: none; }
+  .nova-guia { width: 26px; font-size: 15px; }
+  .barra { height: 22px; padding: 0 2px 0 7px; gap: 5px; }
+  .barra .nome { font-size: 11px; }
+  .acao { height: 19px; min-width: 19px; }
+  .rodape { padding: 2px 4px; gap: 4px; }
+  .pilula { height: 18px; padding: 0 7px; font-size: 11px; }
+  .pilula .meta { display: none; }
+  .term { padding: 2px 0 0 4px; }
+}
+
+/* Sessao que foi para a janela flutuante: o painel daqui so marca lugar. */
+.flutuando {
+  flex: 1 1 auto; display: grid; place-content: center; gap: 10px;
+  padding: 16px; text-align: center; color: var(--c-texto-dim); font-size: 12px;
+}
+.flutuando p { margin: 0; }
