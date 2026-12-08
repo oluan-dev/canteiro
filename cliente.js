@@ -11,6 +11,8 @@ const { spawn } = require('child_process');
 
 let trava = null;      // caminho do arquivo com porta e chave
 let servidor = null;   // { porta, chave, pid }
+let comoSubir = null;  // o que o garantir recebeu, para subir de novo se cair
+let subindo = null;    // garantir em andamento: varias sessoes caem juntas
 
 function lerTrava() {
   try {
@@ -66,7 +68,9 @@ function esperar(ms) {
 
 // Garante um servidor no ar e devolve onde ele esta. Ja rodando de uma janela
 // anterior: reusa, que e o que faz as sessoes sobreviverem ao reload.
-async function garantir({ execPath, appRoot, raizExtensao, pastaEstado }) {
+async function garantir(opcoes) {
+  comoSubir = opcoes;
+  const { execPath, appRoot, raizExtensao, pastaEstado } = opcoes;
   trava = path.join(pastaEstado, 'servidor.json');
   servidor = lerTrava();
   if (await vivo()) return servidor;
@@ -92,8 +96,32 @@ async function vivas() {
   }
 }
 
-// Liga o fluxo de saida de uma sessao e devolve como desligar.
-function ouvir(id, aoInicio, aoDado, aoSair) {
+// Vivas de todas as janelas com a hora do ultimo uso: [{ id, ultimo, rotulo }].
+// Servidor antigo (sem `lista`) devolve [] e o teto volta a so segurar.
+async function lista() {
+  try {
+    return (await pedir('/saude', { espera: 1500 })).lista || [];
+  } catch (_) {
+    return [];
+  }
+}
+
+const adormecer = id => pedir('/adormecer/' + encodeURIComponent(id), { metodo: 'POST' })
+  .catch(() => ({}));
+
+// Servidor morreu depois que a janela abriu: sobe outro. Uma subida so, por
+// mais sessoes que peçam ao mesmo tempo.
+async function reerguer() {
+  if (await vivo()) return;
+  if (!subindo) subindo = garantir(comoSubir).finally(() => { subindo = null; });
+  await subindo;
+}
+
+// Liga o fluxo de saida de uma sessao e devolve como desligar. `aoCair` e o
+// fluxo fechando sem a sessao ter saido: o servidor morreu.
+function ouvir(id, aoInicio, aoDado, aoSair, aoCair, aoDormir) {
+  let fim = false;
+  const caiu = () => { if (!fim) { fim = true; aoCair(); } };
   const req = http.request({
     host: '127.0.0.1', port: servidor.porta, method: 'GET',
     path: '/fluxo/' + encodeURIComponent(id) + '?k=' + servidor.chave,
@@ -112,34 +140,41 @@ function ouvir(id, aoInicio, aoDado, aoSair) {
         try { valor = JSON.parse(cru); } catch (_) { continue; }
         if (evento === 'inicio') aoInicio(valor);
         else if (evento === 'dados') aoDado(valor);
-        else if (evento === 'saiu') aoSair(valor);
+        else if (evento === 'dormiu') { fim = true; aoDormir(valor); }
+        else if (evento === 'saiu') { fim = true; aoSair(valor); }
       }
     });
+    res.on('close', caiu);
   });
-  req.on('error', () => { /* servidor caiu: a sessao aparece encerrada */ });
+  req.on('error', caiu);
   req.end();
-  return () => req.destroy();
+  return () => { fim = true; req.destroy(); };
 }
 
 // O objeto com cara de processo. `anexou` diz se a sessao ja existia, para
 // quem chama saber que a tela veio de volta em vez de comecar do zero.
 async function abrir(id, opcoes) {
+  if (comoSubir) await reerguer();
   const r = await pedir('/abrir/' + encodeURIComponent(id), {
     metodo: 'POST', corpo: JSON.stringify(opcoes), espera: 15000,
   });
-  if (r.erro) throw new Error(r.erro);
+  if (r.erro) throw Object.assign(new Error(r.erro), { segurada: !!r.segurada });
 
-  const ganchos = { dados: null, saiu: null, inicio: null };
+  const ganchos = { dados: null, saiu: null, inicio: null, caiu: null, dormiu: null };
   const desligar = ouvir(id,
     buffer => ganchos.inicio && ganchos.inicio(buffer),
     dados => ganchos.dados && ganchos.dados(dados),
-    codigo => ganchos.saiu && ganchos.saiu({ exitCode: codigo }));
+    codigo => ganchos.saiu && ganchos.saiu({ exitCode: codigo }),
+    () => ganchos.caiu && ganchos.caiu(),
+    minutos => ganchos.dormiu && ganchos.dormiu(minutos));
 
   return {
     anexou: !!r.anexou,
     onInicio: cb => { ganchos.inicio = cb; },
     onData: cb => { ganchos.dados = cb; },
     onExit: cb => { ganchos.saiu = cb; },
+    onCaiu: cb => { ganchos.caiu = cb; },
+    onDormiu: cb => { ganchos.dormiu = cb; },
     write: dados => pedir('/entrada/' + encodeURIComponent(id), { metodo: 'POST', corpo: dados })
       .catch(() => { /* sessao saindo */ }),
     resize: (c, r2) => pedir(`/tamanho/${encodeURIComponent(id)}?c=${c}&r=${r2}`, { metodo: 'POST' })
@@ -153,4 +188,4 @@ async function abrir(id, opcoes) {
   };
 }
 
-module.exports = { garantir, abrir, vivas };
+module.exports = { garantir, abrir, vivas, lista, adormecer };

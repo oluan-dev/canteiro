@@ -140,9 +140,19 @@
     return resto;
   }
 
+  // Parada: nem pedido seu (`pedido`, do arquivo da conversa) nem clique seu
+  // nela (`usada`) ha `dias` dias. Sem data nenhuma, nao da para dizer: fica.
+  // Devolve quantos dias esta parada, ou 0.
+  function parada(no, pedido, agora, dias) {
+    const ultimo = Math.max(no.usada || 0, pedido || 0);
+    if (!ultimo) return 0;
+    const d = Math.floor((agora - ultimo) / 86400000);
+    return d >= dias ? d : 0;
+  }
+
   const api = {
     sessao, achar, dividir, fechar, mover, sessoes, primeira, valida, novoId,
-    reordenar, nomeDeTitulo,
+    reordenar, nomeDeTitulo, parada,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.Arvore = api;

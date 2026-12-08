@@ -4,3 +4,12 @@ test/**
 .gitignore
 gaveta/__pycache__/**
 gaveta/.claude/**
+*.vsix.*
+**/*.bak-*
+
+freio-emergencia.*
+
+.claude/**
+*.antes-acordar
+
+.git/**

@@ -55,6 +55,12 @@ function abrir(pty, id, o) {
     existente.processo.resize(Math.max(o.cols, 2), Math.max(o.rows, 2));
     return { anexou: true };
   }
+  // Teto do servidor inteiro: vale para toda janela e todo caminho (tela,
+  // Nina, janela flutuante). Em 30/10 eram 21 claude vivos e a maquina travou.
+  if (o.teto > 0 && sessoes.size >= o.teto) {
+    diga('sessao', id, 'recusada: teto de', o.teto);
+    return { erro: sessoes.size + ' sessões vivas (limite canteiro.maxSessoes = ' + o.teto + ')', segurada: true };
+  }
   const processo = pty.spawn(o.shell, o.args, {
     name: 'xterm-256color',
     cols: Math.max(o.cols, 2),
@@ -63,11 +69,15 @@ function abrir(pty, id, o) {
     env: o.env,
     useConpty: true,
   });
-  const reg = { processo, buffer: '', ouvintes: new Set(), morta: false };
+  const reg = {
+    processo, buffer: '', ouvintes: new Set(), morta: false,
+    ultimo: Date.now(), dormir: o.dormir || 0, rotulo: o.rotulo || '',
+  };
   sessoes.set(id, reg);
   clearTimeout(ocioso);
 
   processo.onData(dados => {
+    reg.ultimo = Date.now();
     reg.buffer += dados;
     if (reg.buffer.length > MAX_BUFFER) reg.buffer = reg.buffer.slice(-MAX_BUFFER);
     emitir(reg, 'dados', dados);
@@ -91,6 +101,27 @@ function matar(id) {
   diga('sessao', id, 'encerrada a pedido');
   agendarSaida();
   return true;
+}
+
+// Sessao sem entrada nem saida ha `dormir` ms fecha o claude. A aba fica e
+// retoma a conversa no clique. Claude parado nao escreve nada (medido em
+// 30/10); trabalhando, escreve o tempo todo. Sem isto todas ficavam vivas
+// e, na volta da suspensao, reconectavam juntas e travavam a maquina.
+// Fecha o claude avisando a tela que ele dormiu (a aba retoma no clique), em
+// vez de "caiu", que a faria subir de novo sozinha.
+function adormecer(id, agoraMs = Date.now()) {
+  const reg = sessoes.get(id);
+  if (!reg) return false;
+  const min = Math.round((agoraMs - reg.ultimo) / 60000);
+  emitir(reg, 'dormiu', min);
+  diga('sessao', id, 'dormiu: parada ha', min, 'min');
+  return matar(id);
+}
+
+function adormecerParadas(agoraMs = Date.now()) {
+  for (const [id, reg] of sessoes) {
+    if (reg.dormir && agoraMs - reg.ultimo >= reg.dormir) adormecer(id, agoraMs);
+  }
 }
 
 // Sem sessao nenhuma por meia hora o servidor sai sozinho, para nao ficar
@@ -130,7 +161,10 @@ function criarServidor(pty, chave) {
 
     if (rota === 'saude') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, pid: process.pid, sessoes: [...sessoes.keys()] }));
+      res.end(JSON.stringify({
+        ok: true, pid: process.pid, sessoes: [...sessoes.keys()],
+        lista: [...sessoes].map(([i, r]) => ({ id: i, ultimo: r.ultimo, rotulo: r.rotulo })),
+      }));
       return;
     }
 
@@ -161,7 +195,7 @@ function criarServidor(pty, chave) {
 
     if (rota === 'entrada' && req.method === 'POST') {
       const texto = await corpo(req);
-      if (reg) { try { reg.processo.write(texto); } catch (_) { /* saindo */ } }
+      if (reg) { reg.ultimo = Date.now(); try { reg.processo.write(texto); } catch (_) { /* saindo */ } }
       res.writeHead(204).end();
       return;
     }
@@ -171,6 +205,12 @@ function criarServidor(pty, chave) {
       const r = Number(url.searchParams.get('r'));
       if (reg && c > 1 && r > 1) { try { reg.processo.resize(c, r); } catch (_) { /* saindo */ } }
       res.writeHead(204).end();
+      return;
+    }
+
+    if (rota === 'adormecer' && req.method === 'POST') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ dormiu: adormecer(id) }));
       return;
     }
 
@@ -202,6 +242,7 @@ function main() {
     diga('servidor de sessoes no ar na porta', porta, 'pid', process.pid);
     agendarSaida();
   });
+  setInterval(() => adormecerParadas(), 60000);
 
   const sair = () => {
     try { fs.unlinkSync(trava); } catch (_) { /* ja sumiu */ }
@@ -213,4 +254,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { criarServidor, abrir, matar, sessoes, carregarPty };
+module.exports = { criarServidor, abrir, matar, sessoes, carregarPty, adormecerParadas, adormecer };

@@ -107,4 +107,62 @@ test('matar encerra de verdade e some da lista', async () => {
   assert.deepStrictEqual(saude.sessoes, []);
 });
 
+test('teto do servidor recusa sessao nova, mas anexar a viva sempre passa', async () => {
+  assert.deepStrictEqual(await abrir('t1', { teto: 2 }), { anexou: false });
+  assert.deepStrictEqual(await abrir('t2', { teto: 2 }), { anexou: false });
+  const r = await abrir('t3', { teto: 2 });
+  assert.strictEqual(r.segurada, true);
+  assert.deepStrictEqual(await abrir('t1', { teto: 2 }), { anexou: true });
+  await fetch(url('/matar/t1'), { method: 'POST' });
+  await fetch(url('/matar/t2'), { method: 'POST' });
+});
+
+test('sessao parada dorme; a que fala ou recebe tecla fica', async () => {
+  const MIN = 60000;
+  await abrir('d1', { dormir: 30 * MIN });   // parada
+  await abrir('d2', { dormir: 30 * MIN });   // falando
+  await abrir('d3', { dormir: 30 * MIN });   // recebendo tecla
+  await abrir('d4', {});                     // dormir desligado
+  const [p1, p2, , p4] = abertos.slice(-4);
+  const ouvido = await fluxo('d1');
+  await ouvido.proximo();                    // inicio
+
+  const daqui = Date.now() + 31 * MIN;
+  for (const id of ['d2', 'd3']) Servidor.sessoes.get(id).ultimo = daqui - MIN;   // ativas ha 1 min
+  Servidor.adormecerParadas(daqui);
+
+  assert.ok((await ouvido.proximo()).includes('event: dormiu'), 'a tela tem que saber que dormiu');
+  assert.strictEqual(p1.vivo, false);
+  assert.strictEqual(p2.vivo, true);
+  assert.strictEqual(p4.vivo, true);
+  const saude = await (await fetch(url('/saude'))).json();
+  assert.deepStrictEqual(saude.sessoes.sort(), ['d2', 'd3', 'd4']);
+  await ouvido.fechar();
+
+  // tecla e saida de verdade renovam o relogio
+  p2.fale('x');
+  await fetch(url('/entrada/d3'), { method: 'POST', body: 'a' });
+  assert.ok(Date.now() - Servidor.sessoes.get('d2').ultimo < 1000);
+  assert.ok(Date.now() - Servidor.sessoes.get('d3').ultimo < 1000);
+});
+
+test('teto cheio: a lista traz quando cada uma mexeu; a escolhida dorme e avisa a tela', async () => {
+  for (const id of ['d2', 'd3', 'd4']) await fetch(url('/matar/' + id), { method: 'POST' });
+  await abrir('v1', { rotulo: '#1 xcloud' });
+  await abrir('v2', {});
+  const p1 = abertos[abertos.length - 2];
+  const saude = await (await fetch(url('/saude'))).json();
+  assert.deepStrictEqual(saude.lista.map(s => [s.id, s.rotulo]), [['v1', '#1 xcloud'], ['v2', '']]);
+  assert.ok(saude.lista.every(s => Date.now() - s.ultimo < 5000));
+
+  const ouvido = await fluxo('v1');
+  await ouvido.proximo();                    // inicio
+  assert.deepStrictEqual(await (await fetch(url('/adormecer/v1'), { method: 'POST' })).json(), { dormiu: true });
+  assert.ok((await ouvido.proximo()).includes('event: dormiu'), 'dormiu, nao caiu: senao a aba sobe sozinha');
+  assert.strictEqual(p1.vivo, false);
+  assert.deepStrictEqual((await (await fetch(url('/saude'))).json()).sessoes, ['v2']);
+  await ouvido.fechar();
+  await fetch(url('/matar/v2'), { method: 'POST' });
+});
+
 after(() => servidor.close());

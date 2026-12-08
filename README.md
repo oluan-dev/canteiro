@@ -4,8 +4,39 @@ Extensão do VS Code que organiza sessões do **Claude Code** em guias por pasta
 
 Serve para quem usa o Claude Code em vários projetos ao mesmo tempo e quer ver tudo numa aba só, sem perder as conversas quando a janela do VS Code recarrega.
 
-<!-- O GIF abaixo ainda será gravado. Até lá o link fica quebrado de propósito. -->
-![Canteiro em uso](docs/canteiro.gif)
+## Instalar no Mac
+
+Precisa do [VS Code](https://code.visualstudio.com) 1.92 ou mais novo, do Claude Code (`claude` no Terminal) e do Node.js (`node`).
+
+1. Baixe o `canteiro-0.43.0.vsix` na [página de versões](https://github.com/oluan-dev/canteiro/releases/latest).
+2. No VS Code, `Cmd+Shift+P` → **Extensions: Install from VSIX…** → escolha o arquivo.
+3. Recarregue a janela (`Cmd+Shift+P` → **Developer: Reload Window**).
+4. Clique em **Canteiro** na barra de status, ou aperte `Ctrl+Option+C`.
+
+No Mac, o shell é o seu shell de login (zsh) e a janela flutuante já vem pronta, sem Python, para Apple Silicon e Intel. A gaveta lateral só existe no Windows.
+
+**Ditado por voz (opcional):**
+
+```bash
+python3 -m venv ~/.canteiro-ditado
+~/.canteiro-ditado/bin/pip install faster-whisper sounddevice
+```
+
+Na primeira vez, o macOS pede acesso ao microfone para o VS Code.
+
+> O resto deste guia foi escrito para a versão de Windows (0.19) e ainda vale para o uso geral. O que mudou desde então está em [Novidades](#novidades-da-019-até-a-043).
+
+## Novidades da 0.19 até a 0.43
+
+- **Suporte ao Mac.**
+- **Ditado**: o microfone embaixo da sessão põe no prompt o que você fala, sem apertar Enter.
+- **Imagens** numa janelinha por cima do terminal: clique num caminho de imagem, ou o Claude roda `node "$CANTEIRO_VER" foto.png`.
+- **Clipe** na barra da sessão para anexar arquivos.
+- **Barra lateral** com Recentes e a última frase do Claude em cada sessão.
+- **Colher** e **Paradas**: conversa encerrada, ou sem uso há 7 dias, sai da frente e volta com um clique.
+- **Sementes**: o broto ao lado da pasta anota uma tarefa; **Plantar** abre a conversa com ela.
+- **Faxina de sexta**: apaga canteiros vazios e junta os repetidos. Nenhuma conversa é apagada.
+- **Economia de memória**: sessão parada há 30 minutos dorme e retoma no clique (`canteiro.dormirMinutos`); há um teto de sessões vivas (`canteiro.maxSessoes`).
 
 ## Por que existe
 
@@ -154,7 +185,7 @@ A resposta volta em `_entrada.ack.json`, com `ok`, o erro ou a sessão escolhida
 
 | Item | Versão / detalhe | Para quê |
 |---|---|---|
-| Windows | 10 ou 11 (acrílico do PiP só no 11) | O shell padrão, a gaveta e o PiP dependem dele. Veja [Limitações](#limitações). |
+| macOS ou Windows | macOS 12 ou mais novo para a janela flutuante; Windows 10 ou 11 | A gaveta só existe no Windows. Veja [Limitações](#limitações). |
 | VS Code | 1.92 ou mais novo | A extensão. O `node-pty` usado vem dentro do próprio VS Code. |
 | Claude Code (CLI) | `claude` no `PATH` | O que roda em cada sessão (configurável). |
 | Node.js | `node` no `PATH` | O Claude chama `node relator.js` para status line e hooks. Para os testes, Node 21 ou mais novo (o `npm test` usa glob no `node --test`). |
@@ -186,7 +217,7 @@ A extensão é instalada a partir do código, gerando um `.vsix`.
    ```
    Como saber que deu certo: `media/xterm.js`, `media/xterm.css` e `media/addon-fit.js` existem e têm a data de agora.
 
-4. **Gere o pacote.**
+4. **Gere o pacote.** No Mac, rode antes `pip/mac/compilar.sh` (precisa das ferramentas de linha de comando do Xcode), que compila a janela flutuante.
    ```bash
    npx @vscode/vsce package
    ```
@@ -267,7 +298,7 @@ Abra com `Ctrl+,` e busque por **Canteiro**.
 | `canteiro.reabrir` | `true` | | Reabre sozinho os canteiros que estavam abertos quando a janela foi fechada. |
 | `canteiro.avisos` | `true` | | Mostra a notificação do VS Code quando uma sessão que você não está olhando termina de responder ou espera você. |
 | `canteiro.som` | `true` | | Toca um bipe curto junto do aviso. |
-| `canteiro.shell` | `"powershell.exe"` | máquina | Shell de cada sessão. |
+| `canteiro.shell` | vazio: PowerShell no Windows, zsh no Mac | máquina | Shell de cada sessão. |
 | `canteiro.gaveta` | `true` | | Abre a gaveta lateral do VS Code junto com a janela. Precisa de Python com pywebview e pillow. |
 
 ### Por que `comando` e `shell` só valem na configuração do usuário
@@ -375,7 +406,7 @@ Arquivos soltos do Explorador do Windows vão para `%TEMP%\canteiro\`.
 npm test
 ```
 
-Roda `node --test "test/**/*.test.js"` (60 testes, sem VS Code nem Claude). Cobrem:
+Roda `node --test "test/**/*.test.js"` (107 testes, sem VS Code nem Claude). Cobrem:
 
 - `test/arvore.test.js`: dividir, fechar, mover, reordenar, validar estado, nome a partir do título;
 - `test/lib.test.js`: linha de comando, settings do relator, migração de estado, backup, porta da IDE, recusas do Claude, busca por alvo, caminhos para colar;
@@ -410,7 +441,7 @@ O `.vscodeignore` deixa de fora `node_modules/`, `test/` e arquivos `.vsix`; as 
 
 ## Limitações
 
-- **Feito para Windows.** A linha de cada sessão é passada com argumentos do PowerShell (`-NoLogo -NoExit -Command <linha>`), então `canteiro.shell` precisa ser `powershell.exe` ou `pwsh.exe`; bash ou cmd não funcionam com esses argumentos. O servidor pede ConPTY. A gaveta e o PiP usam APIs do Win32 por `ctypes` e o backend WinForms do pywebview.
+- **Gaveta só no Windows.** No Windows, a linha de cada sessão é passada com argumentos do PowerShell (`-NoLogo -NoExit -Command <linha>`), então `canteiro.shell` precisa ser `powershell.exe` ou `pwsh.exe`; bash ou cmd não funcionam com esses argumentos. O servidor pede ConPTY. A gaveta e o PiP usam APIs do Win32 por `ctypes` e o backend WinForms do pywebview.
 - **Gaveta e PiP usam só o monitor principal**: o tamanho da tela vem de `GetSystemMetrics`, e o PiP abre no canto inferior direito dessa tela.
 - **Acrílico do PiP só no Windows 11.** Em versões sem suporte, a janela abre sem o vidro (o motivo vai para o log).
 - **A lista de modelos é fixa** em `lib.js`. Modelo novo exige editar a lista; modelo aposentado aparece como erro no próprio terminal.

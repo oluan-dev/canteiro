@@ -53,7 +53,7 @@ test('sessao guarda modelo e esforco, vazio quando nao vem', () => {
 });
 
 test('sessao nasce sem nome proprio e aceita um depois', () => {
-  const s = A.sessao('C:\\IA\\projeto-b');
+  const s = A.sessao('C:\\IA\\Meu Desktop');
   assert.strictEqual(s.nome, '');
   assert.ok(A.valida(s));
   s.nome = 'grafo';
@@ -70,7 +70,7 @@ test('titulo do terminal vira nome quando e um nome de verdade', () => {
 
 test('titulo que e caminho ou rotulo generico nao vira nome', () => {
   assert.strictEqual(A.nomeDeTitulo('C:\\Users\\dev\\IA'), '');
-  assert.strictEqual(A.nomeDeTitulo('/home/dev/ia'), '');
+  assert.strictEqual(A.nomeDeTitulo('/home/luan/ia'), '');
   assert.strictEqual(A.nomeDeTitulo('Claude Code'), '');
   assert.strictEqual(A.nomeDeTitulo('claude code'), '');
   assert.strictEqual(A.nomeDeTitulo('Windows PowerShell'), '');
@@ -99,7 +99,7 @@ test('valida recusa estado corrompido', () => {
   assert.strictEqual(A.valida({ tipo: 'sessao', id: 1, pasta: 'x' }), false);
 });
 
-// O caso visto em 20/10: 2x2 empilhado (uma linha em cima, outra
+// O caso da tela do usuario em 20/10: 2x2 empilhado (uma linha em cima, outra
 // embaixo) prende a altura das duas colunas no mesmo divisor. Mover um painel
 // para a borda de baixo do vizinho refaz a arvore como duas colunas, e cada
 // coluna passa a ter divisor proprio.

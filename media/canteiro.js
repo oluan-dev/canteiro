@@ -8,6 +8,10 @@
   let guias = [];           // [{ id, nome, pasta, raiz }]
   let guiaAtiva = null;     // id da guia visivel
   let sessaoAtiva = null;   // id da sessao com foco
+  let estilo = 'guias';     // guias | lateral | empilhado
+  // So na aba unica (estilos de lista): os canteiros, cada um um grupo.
+  // [{ id, nome, aberto }]; cada guia diz o seu em g.canteiro.
+  let grupos = null;
   const terms = new Map();  // sessaoId -> { term, fit, host, aberto, vivo, cols, rows, ... }
   const palcos = new Map(); // guiaId -> div que guarda o layout daquela guia
   // O que a status line do claude diz que esta rodando: sessaoId -> { modelo, nomeModelo, esforco }
@@ -18,11 +22,254 @@
   // daquela pasta em vez de comecar do zero. Vale uma vez cada.
   const restauradas = new Set();
   let somLigado = true;
+  // Onde parou cada sessao (o host le o fim da conversa): id -> { pedido, fala, pergunta }
+  const resumos = new Map();
+  let caderno = [];          // conversas colhidas, a mais nova no fim
+  let sementes = {};         // pasta -> [{ id, texto, quando }]
+  let paradaDias = 7;
+  let contexto = { pronto: false, pastas: {} };   // arquivos que mudam a IA, por pasta aberta
+  const contextoAberto = new Set();               // guias com a lista aberta
+  let paradasAberta = false; // a secao Paradas no pe da lateral
+  let campoSemente = null;   // { guia, texto } enquanto voce anota uma semente
+
+  // ---------- largura da barra lateral ----------
+
+  const LARGURA_LATERAL = 250;
+  let larguraLateral = LARGURA_LATERAL;
+  function aplicarLargura(px) {
+    larguraLateral = Math.round(Math.max(140, Math.min(px, window.innerWidth * 0.7)));
+    document.body.style.setProperty('--largura-lateral', larguraLateral + 'px');
+  }
+  const alca = document.createElement('div');
+  alca.className = 'alca-lateral';
+  alca.title = 'Arraste para mudar a largura. Duplo clique volta ao normal.';
+  elPalco.before(alca);
+  const guardarLargura = () => vscode.postMessage({ t: 'larguraLateral', largura: larguraLateral });
+  alca.addEventListener('pointerdown', ev => {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    alca.setPointerCapture(ev.pointerId);   // segue o mouse mesmo fora do painel
+    const folga = ev.clientX - elGuias.getBoundingClientRect().right;
+    let mexeu = false;
+    const mover = e => { mexeu = true; aplicarLargura(e.clientX - folga - elGuias.getBoundingClientRect().left); };
+    const soltar = () => {
+      alca.removeEventListener('pointermove', mover);
+      alca.removeEventListener('lostpointercapture', soltar);
+      alca.classList.remove('arrastando');
+      document.body.classList.remove('arrastando-x');
+      if (mexeu) guardarLargura();
+    };
+    alca.classList.add('arrastando');
+    document.body.classList.add('arrastando-x');
+    alca.addEventListener('pointermove', mover);
+    alca.addEventListener('lostpointercapture', soltar);
+  });
+  alca.addEventListener('dblclick', () => { aplicarLargura(LARGURA_LATERAL); guardarLargura(); });
 
   // ---------- utilidades ----------
 
   function salvar() {
     vscode.postMessage({ t: 'salvar', guias, guiaAtiva });
+  }
+
+  // Webview nao abre janela; quem abre e o VS Code.
+  function abrirLink(url) {
+    vscode.postMessage({ t: 'abrirLink', url });
+  }
+
+  function abrirCaminho(sessao, caminho, perto = []) {
+    vscode.postMessage({ t: 'abrirCaminho', caminho, base: sessao.pasta, perto, id: sessao.id });
+  }
+
+  // ---------- janelinha de imagem ----------
+  // O terminal so desenha texto. Imagem que o claude manda mostrar (ver.js)
+  // ou caminho de imagem clicado chega aqui e aparece por cima de tudo.
+  // Fecha no X, no Esc ou clicando fora; clicar na imagem abre no Windows.
+  function janelaImagens(imagens) {
+    document.getElementById('janela-imagem')?.remove();
+    const fundo = document.createElement('div');
+    fundo.id = 'janela-imagem';
+    const caixa = document.createElement('div');
+    caixa.className = 'caixa';
+    const fechar = () => { fundo.remove(); document.removeEventListener('keydown', tecla, true); };
+    // Captura: o Esc fecha a janelinha e nao chega no claude.
+    function tecla(e) {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      fechar();
+    }
+    const x = document.createElement('button');
+    x.className = 'fechar';
+    x.title = 'Fechar (Esc)';
+    x.textContent = '×';
+    x.onclick = fechar;
+    caixa.appendChild(x);
+    for (const im of imagens) {
+      const fig = document.createElement('figure');
+      const img = document.createElement('img');
+      img.src = im.dado;
+      img.alt = im.caminho;
+      img.title = 'Abrir no visualizador do Windows';
+      img.onclick = () => vscode.postMessage({ t: 'abrirCaminho', caminho: im.caminho, base: '', perto: [] });
+      const nome = document.createElement('figcaption');
+      nome.textContent = im.caminho.split(/[\\/]/).pop();
+      nome.title = im.caminho;
+      fig.append(img, nome);
+      caixa.appendChild(fig);
+    }
+    fundo.onclick = e => { if (e.target === fundo) fechar(); };
+    fundo.appendChild(caixa);
+    document.body.appendChild(fundo);
+    document.addEventListener('keydown', tecla, true);
+  }
+
+  // URL e caminho escritos na tela viram link clicavel. Le o paragrafo em
+  // volta da linha, porque link quebrado em duas linhas tambem conta.
+  function linksSoltos(term, sessao) {
+    // Uma linha da tela celula a celula: emoji ocupa duas colunas e
+    // desalinharia o indice de coluna.
+    const celula = term.buffer.active.getNullCell();
+    let cache = new Map();
+    function ler(n) {
+      if (cache.has(n)) return cache.get(n);
+      const linha = term.buffer.active.getLine(n);
+      let r = null;
+      if (linha) {
+        let texto = '';
+        const xs = [];
+        for (let x = 0; x < linha.length; x++) {
+          const cel = linha.getCell(x, celula);
+          if (!cel || cel.getWidth() === 0) continue;
+          const ch = cel.getChars() || ' ';
+          for (let i = 0; i < ch.length; i++) xs.push(x);
+          texto += ch;
+        }
+        r = { texto, xs, y: n + 1, envolta: linha.isWrapped };
+      }
+      cache.set(n, r);
+      return r;
+    }
+    const vazia = l => !l || !l.texto.trim();
+    // Pastas com caminho inteiro escritas acima da linha n, a mais perto
+    // primeiro. O Claude escreve "Arquivos em C:\...\final\:" e embaixo so os
+    // nomes; e nelas que o host procura o nome solto.
+    function pastasAcima(n) {
+      cache = new Map();
+      const linhas = [];
+      for (let i = Math.max(0, n - 40); i <= n; i++) { const l = ler(i); if (l) linhas.push(l); }
+      const { texto } = juntarLinhas(linhas, term.cols);
+      const pastas = [];
+      for (const m of texto.matchAll(RE_CAMINHO)) {
+        let cam = m[0].replace(/[.,;:]+$/, '');
+        if (!ABSOLUTO.test(cam)) continue;
+        if (EXTENSOES.test(cam)) cam = cam.replace(/[^\\/]+$/, '');   // arquivo: fica a pasta dele
+        if (cam && !pastas.includes(cam)) pastas.push(cam);
+      }
+      return pastas.reverse().slice(0, 5);
+    }
+    return {
+      provideLinks(y, devolver) {
+        cache = new Map();   // o buffer muda entre um hover e outro
+        const n = y - 1;
+        if (vazia(ler(n))) return devolver(undefined);
+        // ponytail: ate 4 linhas para cada lado; link maior que isso fica cortado.
+        let de = n, ate = n;
+        while (de > n - 4 && de > 0 && !vazia(ler(de - 1))) de--;
+        while (ate < n + 4 && !vazia(ler(ate + 1))) ate++;
+        const bloco = [];
+        for (let i = de; i <= ate; i++) bloco.push(ler(i));
+        const { texto, pos } = juntarLinhas(bloco, term.cols);
+        const faixa = (i, tam) => ({ start: pos[i], end: pos[i + tam - 1] });
+        const toca = r => r.start.y <= y && r.end.y >= y;
+
+        const links = [];
+        const usados = [];
+        for (const m of texto.matchAll(/https?:\/\/[^\s"'<>()\[\]]+/g)) {
+          const url = m[0].replace(/[.,;:!?]+$/, '');
+          usados.push([m.index, m.index + url.length]);
+          const range = faixa(m.index, url.length);
+          if (toca(range)) links.push({ text: url, range, activate: () => abrirLink(url) });
+        }
+        // Caminho de arquivo ou pasta escrito na tela. Precisa de barra (ou
+        // letra de unidade) e de extensao, senao palavra comum viraria link.
+        // ponytail: o host so abre o que existe; o que nao existe fica
+        // sublinhado e o clique nao faz nada.
+        for (const m of texto.matchAll(RE_CAMINHO)) {
+          if (usados.some(([a, b]) => m.index >= a && m.index < b)) continue;
+          const cam = m[0].replace(/[.,;:]+$/, '');
+          if (!pareceCaminho(cam)) continue;
+          const range = faixa(m.index, cam.length);
+          if (toca(range)) links.push({ text: cam, range, activate: () => abrirCaminho(sessao, cam, pastasAcima(n)) });
+        }
+        term.ultimosLinks = { linha: y, links: links.map(l => l.text) };   // vai no registro do clique
+        devolver(links.length ? links : undefined);
+      },
+    };
+  }
+
+  // No Mac, imagem no claude e Ctrl+V (no Windows, Alt+V) e copiar e Cmd+C.
+  const NO_MAC = /Mac/i.test(navigator.platform);
+
+  // Aspas, parenteses e vírgula param o caminho; :12:3 no fim e linha:coluna.
+  const EXT = 'md|markdown|txt|log|json|jsonl|yml|yaml|toml|ini|cfg|env|csv|tsv|js|cjs|mjs|jsx|ts|tsx|py|pyw|sh|bash|ps1|psm1|bat|cmd|go|rs|java|kt|rb|php|c|h|cpp|hpp|cs|sql|html|htm|css|scss|vue|svelte|png|jpg|jpeg|gif|svg|webp|bmp|ico|tif|tiff|heic|psd|pdf|zip|7z|rar|gz|tar|vsix|base|canvas|doc|docx|xls|xlsx|xlsm|ppt|pptx|odt|ods|odp|rtf|mp4|mov|mkv|avi|webm|mp3|wav|ogg|m4a|xml|jsonc|ipynb|lua|dart|swift|exe|msi|apk|db|sqlite';
+  const EXTENSOES = new RegExp('\\.(?:' + EXT + ')(?::\\d+(?::\\d+)?)?$', 'i');
+  // Absoluto (C:\ ou ~\) aceita espaco e acento nas pastas ("Marketing
+  // Empresa") e no nome do arquivo ("Manual Planos 2026.pdf"), mas o nome
+  // com espaco precisa fechar numa extensao conhecida, e o menor que fecha
+  // ganha: "a.md e b.md" continua dois links.
+  const NOME = '[\\p{L}\\p{N}_.\\-]';
+  const LINHA = '(?::\\d+(?::\\d+)?)?';
+  // No Mac o absoluto comeca em /Users, /Volumes... So essas raizes: um
+  // "/resume" ou "/model" escrito na tela nao e caminho.
+  const RAIZ_MAC = '/(?:Users|Volumes|Applications|Library|private|tmp|var|opt|etc|home)/';
+  const ABSOLUTO = new RegExp('^(?:[a-zA-Z]:[\\\\/]|~[\\\\/]|' + RAIZ_MAC + ')');
+  const RE_CAMINHO = new RegExp(
+    '(?:[a-zA-Z]:[\\\\/]|~[\\\\/]|(?<![\\p{L}\\p{N}_.\\-/\\\\])' + RAIZ_MAC + ')(?:' + NOME + '+(?: ' + NOME + '+)*[\\\\/])*' +
+    '(?:(?:' + NOME + '+ )+?' + NOME + '*\\.(?:' + EXT + ')(?![\\p{L}\\p{N}_\\-]|\\.[\\p{L}\\p{N}])|' + NOME + '*)' + LINHA +
+    '|(?:\\.{1,2}[\\\\/])?' + NOME + '+(?:[\\\\/]' + NOME + '+)*[\\\\/]?' + LINHA, 'giu');
+
+  function pareceCaminho(cam) {
+    const temSep = /[\\/]/.test(cam) || /^[a-zA-Z]:/.test(cam);
+    const temExt = EXTENSOES.test(cam);
+    if (!temSep && !temExt) return false;
+    return temExt || /[\\/]$/.test(cam);
+  }
+
+  // Junta as linhas de um paragrafo num texto so, lembrando a posicao na tela
+  // de cada caractere. Linha que bateu na borda (ou que o terminal quebrou)
+  // continua colada; a que parou antes foi quebrada num espaco, que volta.
+  // O recuo da linha seguinte e do claude, nao do texto: sai.
+  // ponytail: palavra que termina exatamente na borda cola na seguinte; raro.
+  function juntarLinhas(linhas, cols) {
+    let texto = '';
+    const pos = [];
+    linhas.forEach((l, k) => {
+      let ini = 0;
+      if (k > 0) {
+        const antes = linhas[k - 1];
+        const semFim = antes.texto.replace(/ +$/, '');
+        const fim = semFim.length;
+        // O Claude quebra URL comprida alguns caracteres antes da borda, nao
+        // nela. Linha que termina no meio de uma URL, perto da borda, cola.
+        const urlNaBorda = fim >= cols - 15 && /https?:\/\/[^\s"'<>()[\]]+$/.test(semFim);
+        const colada = l.envolta || fim >= cols - 2 || urlNaBorda;
+        if (!l.envolta) ini = l.texto.length - l.texto.replace(/^ +/, '').length;
+        if (colada) {
+          texto = texto.replace(/ +$/, '');
+          pos.length = texto.length;
+        } else {
+          texto = texto.replace(/ +$/, '') + ' ';
+          pos.length = texto.length - 1;
+          pos.push(pos[pos.length - 1]);
+        }
+      }
+      for (let i = ini; i < l.texto.length; i++) {
+        texto += l.texto[i];
+        pos.push({ x: l.xs[i] + 1, y: l.y });
+      }
+    });
+    return { texto, pos };
   }
 
   function nomeDe(pasta) {
@@ -32,6 +279,26 @@
 
   function guiaDe(id) {
     return guias.find(g => g.id === id) || null;
+  }
+
+  // Guias com terminais na tela: a ativa, ou todas as abertas no empilhado.
+  function visiveis() {
+    if (estilo === 'empilhado') return guias.filter(g => g.aberta !== false && grupoAberto(g));
+    const g = guiaDe(guiaAtiva);
+    return g ? [g] : [];
+  }
+
+  function grupoDe(g) {
+    return grupos && (grupos.find(x => x.id === g.canteiro) || grupos[0]) || null;
+  }
+
+  function grupoAberto(g) {
+    const gr = grupoDe(g);
+    return !gr || gr.aberto !== false;
+  }
+
+  function guiasDoGrupo(gr) {
+    return guias.filter(g => grupoDe(g) === gr);
   }
 
   function guiaDaSessao(sessaoId) {
@@ -90,7 +357,14 @@
       allowProposedApi: true,
       scrollback: 10000,
       theme: temaTerminal(),
+      // O ConPTY so reescreve a celula que acha diferente e pula o resto
+      // (ESC[1C). Sem isto o xterm reorganiza as linhas ao redimensionar de
+      // um jeito que o ConPTY nao faz, e as celulas puladas mostram lixo.
+      windowsPty: BUILD_WINDOWS ? { backend: 'conpty', buildNumber: BUILD_WINDOWS } : {},
+      // Link OSC 8 (texto com URL por tras).
+      linkHandler: { activate: (_ev, url) => abrirLink(url) },
     });
+    term.registerLinkProvider(linksSoltos(term, sessao));
     const fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
 
@@ -101,16 +375,86 @@
 
     // O claude escreve o nome da conversa no titulo do terminal; e ele que
     // manda, porque e o nome que o /resume e as outras janelas enxergam.
+    // Titulo que volta a generico depois de ter nome e /clear: conversa nova,
+    // nome volta ao da pasta. Antes do primeiro nome (abrindo, /resume) nao mexe.
+    let viuNome = false;
     term.onTitleChange(titulo => {
       const nome = Arvore.nomeDeTitulo(titulo);
+      if (nome) viuNome = true;
+      else if (viuNome && sessao.nome) {
+        viuNome = false;
+        sessao.nome = '';
+        salvar();
+        atualizarNome(sessao);
+        return;
+      }
       if (!nome || sessao.nome === nome) return;
+      if (sessao.nomeAntigo === semSinal(nome)) return;   // herdado do /clear
+      delete sessao.nomeAntigo;
       sessao.nome = nome;
       salvar();
       atualizarNome(sessao);
     });
 
+    // Tecla barrada no keydown tem que ser barrada no keypress que vem logo
+    // atras; senao o xterm manda ela de novo (Shift+Enter virava Enter).
+    let barrou = false;
     term.attachCustomKeyEventHandler(ev => {
+      if (ev.type === 'keypress') return !barrou;
       if (ev.type !== 'keydown') return true;
+      reg.mexeu = Date.now();
+      barrou = teclaDoCanteiro(ev) === false;
+      return !barrou;
+    });
+
+    // O claude 2.1.322 pega o mouse e faz a selecao dele: ao soltar, manda o
+    // texto por OSC 52, que o xterm ignorava (o "copied N chars" nao chegava
+    // na area de transferencia). So aceita logo depois de tecla ou mouse seu,
+    // para saida qualquer nao trocar o que voce copiou.
+    term.parser.registerOscHandler(52, dados => {
+      const texto = Prompt.textoOsc52(dados);
+      if (texto === null || Date.now() - (reg.mexeu || 0) > 2000) return true;
+      navigator.clipboard.writeText(texto).catch(() => {});
+      const s = reg.soltou;
+      reg.selClaude = s && Date.now() - s.quando < 2000 ? { texto, noCampo: s.noCampo } : null;
+      return true;
+    });
+
+    function teclaDoCanteiro(ev) {
+      const cortar = ev.ctrlKey && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'x';
+      // Selecao feita pelo claude (arrastar ou duplo clique): ele nao tem
+      // recortar. O texto ja foi copiado; dentro do campo, o Backspace dele
+      // apaga a selecao inteira (medido). Fora do campo so copia: la o
+      // Backspace apagaria uma letra do prompt.
+      if (reg.selClaude && cortar && !term.hasSelection()) {
+        const s = reg.selClaude;
+        reg.selClaude = null;
+        navigator.clipboard.writeText(s.texto).catch(() => {});
+        if (s.noCampo) enviarA(sessao, '\x7f');
+        return false;
+      }
+      const ctrlC = ev.ctrlKey && ev.key.toLowerCase() === 'c';
+      if (!ctrlC && !['Control', 'Shift', 'Alt', 'Meta'].includes(ev.key)) reg.selClaude = null;
+      // Mexendo no campo pelo mouse: tecla que chega no meio espera a vez.
+      if (reg.editando) {
+        const d = teclaComoTexto(ev);
+        if (d === null) return true;
+        editar(reg, () => enviarA(sessao, d));
+        return false;
+      }
+      // Selecao no campo do prompt: apagar, recortar ou digitar por cima.
+      const sel = selecaoNoCampo(reg);
+      if (sel) {
+        const troca = cortar || ev.key === 'Backspace' || ev.key === 'Delete' ? '' : teclaImpressa(ev);
+        if (troca !== null) {
+          if (cortar) navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          editar(reg, async () => {
+            await apagarSelecao(sessao, reg, sel);
+            if (troca) enviarA(sessao, troca);
+          });
+          return false;
+        }
+      }
       // Atalhos do Canteiro nao vao para o processo.
       if (ev.ctrlKey && (ev.key === '\\' || ev.code === 'Backslash')) {
         ev.preventDefault();
@@ -118,13 +462,14 @@
         return false;
       }
       // Ctrl+C com selecao copia; sem selecao vai como interrupcao normal.
-      if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === 'c' && term.hasSelection()) {
+      if ((ev.ctrlKey || (NO_MAC && ev.metaKey)) && !ev.shiftKey && ev.key.toLowerCase() === 'c' && term.hasSelection()) {
         navigator.clipboard.writeText(term.getSelection()).catch(() => {});
         term.clearSelection();
         return false;
       }
       // Ctrl+V: deixa o navegador disparar o evento de colar no xterm.
-      if (ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === 'v') return false;
+      // No Mac quem cola e o Cmd+V; o Ctrl+V e do claude (colar imagem).
+      if (!NO_MAC && ev.ctrlKey && !ev.shiftKey && ev.key.toLowerCase() === 'v') return false;
       // Shift+Enter quebra linha: e o ESC+CR que o claude espera (o mesmo
       // que o /terminal-setup configura no terminal do VS Code).
       if (ev.key === 'Enter' && ev.shiftKey && !ev.ctrlKey && !ev.altKey) {
@@ -132,12 +477,201 @@
         return false;
       }
       return true;
-    });
+    }
 
     host.addEventListener('mousedown', () => focar(sessao.id));
+    ligarCliqueNoCampo(sessao, reg);
+    guardarRolagem(reg);
+    // Registro de clique (links.log no host): mostra se o clique chegou e que
+    // link o xterm tinha debaixo do mouse.
+    host.addEventListener('mouseup', () => vscode.postMessage({ t: 'diag', info: { mouse: term.modes.mouseTrackingMode, ...term.ultimosLinks } }));
     ligarColagemESoltura(sessao, reg);
     reg.rodape = criarRodape(sessao, reg);
     return reg;
+  }
+
+  // ---------- campo do prompt com o mouse ----------
+
+  function enviarA(sessao, dados) {
+    vscode.postMessage({ t: 'entrada', id: sessao.id, dados });
+  }
+
+  // Fila por terminal: cada edicao espera a anterior terminar.
+  function editar(reg, acao) {
+    reg.pendentes = (reg.pendentes || 0) + 1;
+    reg.editando = (reg.editando || Promise.resolve()).then(acao).catch(() => {})
+      .finally(() => { if (--reg.pendentes === 0) reg.editando = null; });
+  }
+
+  // AltGr chega como Ctrl+Alt.
+  function teclaImpressa(ev) {
+    if (ev.key.length !== 1 || ev.metaKey || ev.ctrlKey !== ev.altKey) return null;
+    return ev.key;
+  }
+
+  function teclaComoTexto(ev) {
+    if (ev.key === 'Backspace') return '\x7f';
+    if (ev.key === 'Enter') return ev.shiftKey ? '\x1b\r' : '\r';
+    return teclaImpressa(ev);
+  }
+
+  function telaDe(term) {
+    const b = term.buffer.active, linhas = [];
+    for (let y = 0; y < term.rows; y++) {
+      const l = b.getLine(b.baseY + y);
+      linhas.push(l ? l.translateToString(true) : '');
+    }
+    return linhas;
+  }
+
+  // Campo em volta do cursor, so com a tela no fim (rolada para cima o
+  // cursor nem aparece).
+  function campo(term) {
+    const b = term.buffer.active;
+    if (b.viewportY !== b.baseY) return null;
+    const linhas = telaDe(term);
+    const cx = Prompt.caixa(linhas, b.cursorY);
+    return cx && { linhas, cx };
+  }
+
+  // Selecao do xterm cortada ao campo; null se nao encosta nele.
+  function selecaoNoCampo(reg) {
+    const term = reg.term;
+    if (!term.hasSelection()) return null;
+    const s = term.getSelectionPosition();
+    const c = s && campo(term);
+    if (!c) return null;
+    const base = term.buffer.active.baseY;
+    let ini = { x: s.start.x, y: s.start.y - base };
+    let fim = { x: s.end.x, y: s.end.y - base };
+    if (fim.y < c.cx.topo || ini.y > c.cx.fim) return null;
+    if (ini.y < c.cx.topo) ini = { x: 0, y: c.cx.topo };
+    if (fim.y > c.cx.fim) fim = { x: term.cols, y: c.cx.fim };
+    return { ini, fim };
+  }
+
+  // Espera o claude redesenhar: 40 ms sem saida, ou 400 ms no maximo.
+  function esperarTela(term) {
+    return new Promise(ok => {
+      let quieto = null;
+      const ouvinte = term.onWriteParsed(() => { clearTimeout(quieto); quieto = setTimeout(fim, 40); });
+      const teto = setTimeout(fim, 400);
+      function fim() { clearTimeout(quieto); clearTimeout(teto); ouvinte.dispose(); ok(); }
+    });
+  }
+
+  // Leva o cursor do claude ate a celula (x, y) com setas, conferindo na tela
+  // a cada passo. Devolve quantas posicoes andou (negativo = para tras).
+  async function irPara(sessao, reg, x, y) {
+    const term = reg.term;
+    let andou = 0;
+    for (let tentativa = 0; tentativa < 6; tentativa++) {
+      const c = campo(term);
+      if (!c) break;
+      const b = term.buffer.active;
+      const ty = Math.min(Math.max(y, c.cx.topo), c.cx.fim);
+      const tx = Math.min(Math.max(x, 2), 2 + Math.max(0, c.linhas[ty].trimEnd().length - 2));
+      if (b.cursorX === tx && b.cursorY === ty) break;
+      let n = Prompt.posicao(c.linhas, c.cx, tx, ty) - Prompt.posicao(c.linhas, c.cx, b.cursorX, b.cursorY);
+      // Modelo diz que ja chegou mas a celula e outra (palavra quebrada no meio).
+      if (n === 0) n = ty > b.cursorY || (ty === b.cursorY && tx > b.cursorX) ? 1 : -1;
+      enviarA(sessao, Prompt.setas(n));
+      andou += n;
+      await esperarTela(term);
+    }
+    return andou;
+  }
+
+  async function apagarSelecao(sessao, reg, sel) {
+    reg.term.clearSelection();
+    await irPara(sessao, reg, sel.ini.x, sel.ini.y);
+    const n = await irPara(sessao, reg, sel.fim.x, sel.fim.y);
+    if (n > 0) {
+      enviarA(sessao, '\x7f'.repeat(n));
+      await esperarTela(reg.term);
+    }
+  }
+
+  // Linha da tela (0 = topo) debaixo do mouse.
+  function linhaDoMouse(reg, ev) {
+    const tela = reg.host.querySelector('.xterm-screen');
+    if (!tela) return null;
+    const r = tela.getBoundingClientRect();
+    return Math.floor((ev.clientY - r.top) / (r.height / reg.term.rows));
+  }
+
+  // Clique sem arrastar dentro do campo leva o cursor para la. Guarda tambem
+  // se o arraste comecou e terminou no campo: e o que diz se a selecao que o
+  // claude fez pode ser recortada (ver selClaude).
+  function ligarCliqueNoCampo(sessao, reg) {
+    let desceu = null;
+    reg.host.addEventListener('mousedown', ev => {
+      desceu = ev.button === 0 && !ev.shiftKey && !ev.ctrlKey && !ev.altKey ? ev : null;
+      reg.selClaude = null;
+    });
+    reg.host.addEventListener('mouseup', ev => {
+      const d = desceu;
+      desceu = null;
+      reg.mexeu = Date.now();
+      const term = reg.term;
+      const c = campo(term);
+      const noCampo = e => { const y = linhaDoMouse(reg, e); return !!c && y >= c.cx.topo && y <= c.cx.fim; };
+      reg.soltou = { quando: Date.now(), noCampo: !!d && noCampo(d) && noCampo(ev) };
+      if (!d || Math.abs(ev.clientX - d.clientX) > 3 || Math.abs(ev.clientY - d.clientY) > 3) return;
+      // Claude com mouse ligado ja leva o cursor sozinho.
+      if (term.modes.mouseTrackingMode !== 'none') return;
+      const tela = reg.host.querySelector('.xterm-screen');
+      if (!tela || !c) return;
+      const r = tela.getBoundingClientRect();
+      const x = Math.round((ev.clientX - r.left) / (r.width / term.cols));
+      const y = Math.floor((ev.clientY - r.top) / (r.height / term.rows));
+      if (y < c.cx.topo || y > c.cx.fim) return;
+      // Duplo clique seleciona palavra; deixa o xterm fazer.
+      setTimeout(() => { if (!term.hasSelection()) editar(reg, () => irPara(sessao, reg, x, y)); }, 0);
+    });
+  }
+
+  // Quando o painel some e volta (outra aba do VS Code, outra guia, redesenho),
+  // o navegador zera o scrollTop do viewport e dispara um scroll. O xterm
+  // obedece, pula para o topo do scrollback e para de acompanhar a saida.
+  // Rolagem so vale se veio de voce (rodinha ou barra); a que ninguem pediu e
+  // barrada antes de chegar no xterm e o scrollTop volta para onde ele esta.
+  function guardarRolagem(reg) {
+    const host = reg.host;
+    let mexeu = 0;
+    let segurando = false;
+    host.addEventListener('wheel', () => {
+      if (Date.now() - mexeu > 1000) alinharRolagem(reg);   // conserta antes de rolar
+      mexeu = Date.now();
+    }, { capture: true, passive: true });
+    host.addEventListener('mousedown', () => { segurando = true; mexeu = Date.now(); }, true);
+    window.addEventListener('mouseup', () => { if (segurando) { segurando = false; mexeu = Date.now(); } });
+    host.addEventListener('scroll', ev => {
+      if (!ev.target.classList || !ev.target.classList.contains('xterm-viewport')) return;
+      if (segurando || Date.now() - mexeu < 1000) return;
+      if (!foraDoLugar(reg)) return;   // o proprio xterm acompanhando a saida
+      ev.stopImmediatePropagation();
+      alinharRolagem(reg);
+    }, true);
+  }
+
+  // Onde o scrollTop deveria estar para mostrar a linha em que o xterm esta.
+  function alvoRolagem(reg) {
+    const vp = reg.host.querySelector('.xterm-viewport');
+    const buf = reg.term.buffer.active;
+    if (!vp || !buf.length || !vp.scrollHeight) return null;
+    return { vp, alvo: Math.round(buf.viewportY * vp.scrollHeight / buf.length), linha: vp.scrollHeight / buf.length };
+  }
+
+  function foraDoLugar(reg) {
+    const a = alvoRolagem(reg);
+    return !!a && Math.abs(a.vp.scrollTop - a.alvo) > a.linha;
+  }
+
+  function alinharRolagem(reg) {
+    if (!reg || !reg.aberto) return;
+    const a = alvoRolagem(reg);
+    if (a && Math.abs(a.vp.scrollTop - a.alvo) > 1) a.vp.scrollTop = a.alvo;
   }
 
   // ---------- colar imagem e soltar arquivo ----------
@@ -148,10 +682,21 @@
     reg.host.addEventListener('paste', ev => {
       const itens = ev.clipboardData ? [...ev.clipboardData.items] : [];
       const temTexto = itens.some(i => i.kind === 'string' && i.type === 'text/plain');
+      const sel = temTexto && selecaoNoCampo(reg);
+      if (sel) {   // colar por cima da selecao do campo
+        const texto = ev.clipboardData.getData('text/plain');
+        ev.preventDefault();
+        ev.stopPropagation();
+        editar(reg, async () => {
+          await apagarSelecao(sessao, reg, sel);
+          reg.term.paste(texto);
+        });
+        return;
+      }
       if (temTexto) return; // texto segue o caminho normal do xterm
       ev.preventDefault();
       ev.stopPropagation();
-      vscode.postMessage({ t: 'entrada', id: sessao.id, dados: '\x1bv' });
+      vscode.postMessage({ t: 'entrada', id: sessao.id, dados: NO_MAC ? '\x16' : '\x1bv' });
     }, true);
 
     const host = reg.host;
@@ -183,6 +728,15 @@
         return;
       }
 
+      // Gerenciador de fora (File Pilot e afins) que entrega o caminho como
+      // texto: usa ele em vez de copiar o conteudo.
+      const texto = (dt.getData('text/plain') || '').trim();
+      const linhas = texto.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      if (linhas.length && linhas.every(l => ABSOLUTO.test(l) || l.startsWith('\\\\'))) {
+        vscode.postMessage({ t: 'soltarCaminhos', id: sessao.id, caminhos: linhas });
+        return;
+      }
+
       // Vindo do Explorador do Windows: o webview nao ve o caminho, so o
       // conteudo. O host grava numa pasta temporaria e cola esse caminho.
       for (const arq of [...dt.files]) {
@@ -210,6 +764,7 @@
 
   // A lista vem do host junto com o estado: [{ familia, id, rotulo }].
   let MODELOS = [];
+  let BUILD_WINDOWS = 0;   // vem do host; liga o modo ConPTY do xterm
   const APELIDOS = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' };
   const ESFORCOS = [['', 'Padrão'], ['low', 'Baixo'], ['medium', 'Médio'], ['high', 'Alto'], ['xhigh', 'Extra alto'], ['max', 'Máximo']];
   const rotulo = (lista, v) => (lista.find(x => x[0] === (v || '')) || lista[0])[1];
@@ -297,7 +852,14 @@
       menuAberto.style.bottom = (window.innerHeight - r.top + 6) + 'px';
     });
 
-    el.appendChild(pil);
+    const mic = botao('ditar', TITULO_DITAR, ICONE.ditar);
+    mic.classList.toggle('ligado', ditandoEm === sessao.id);
+    mic.addEventListener('mousedown', ev => ev.preventDefault());   // nao tira o foco do prompt
+    mic.addEventListener('click', ev => {
+      ev.stopPropagation();
+      vscode.postMessage({ t: 'ditar', id: sessao.id });
+    });
+    el.append(pil, mic);
     el.addEventListener('mousedown', () => focar(sessao.id, false));
     return el;
   }
@@ -415,11 +977,28 @@
     reg.cols = reg.term.cols;
     reg.rows = reg.term.rows;
     // Sessao vinda do estado salvo retoma a conversa que o claude informou.
-    const retomar = restauradas.delete(sessao.id) && !!sessao.conversa;
+    pedirProcesso(sessao, reg, restauradas.delete(sessao.id) && !!sessao.conversa);
+  }
+
+  // O host segurou a sessao (freio de sessoes novas): ela so sobe quando voce
+  // clica nela, retomando a conversa que tinha.
+  function soltarSegurada(sessaoId) {
+    const reg = terms.get(sessaoId);
+    const g = guiaDaSessao(sessaoId);
+    if (!reg || !reg.segurada || !reg.aberto || !g) return;
+    reg.segurada = false;
+    const s = Arvore.achar(g.raiz, sessaoId).no;
+    reg.term.write('\x1b[2m[abrindo]\x1b[0m\r\n');
+    pedirProcesso(s, reg, !!s.conversa, true);
+  }
+
+  // clique: foi voce que pediu; com o teto cheio o host mostra quais fechar.
+  function pedirProcesso(sessao, reg, retomar, clique = false) {
     vscode.postMessage({
       t: 'abrir', id: sessao.id, cwd: sessao.pasta, cols: reg.cols, rows: reg.rows,
       modelo: sessao.modelo, esforco: sessao.esforco,
-      conversa: sessao.conversa || '', transcrito: sessao.transcrito || '', retomar,
+      conversa: sessao.conversa || '', transcrito: sessao.transcrito || '', retomar, clique,
+      pedido: sessao.pedido || '',   // semente plantada: o primeiro pedido
     });
   }
 
@@ -440,12 +1019,10 @@
     ajustePendente = true;
     requestAnimationFrame(() => {
       ajustePendente = false;
-      const g = guiaDe(guiaAtiva);
-      if (!g) return;
-      Arvore.sessoes(g.raiz).forEach(s => {
+      visiveis().forEach(g => Arvore.sessoes(g.raiz).forEach(s => {
         garantirAberto(s);
         ajustar(s.id);
-      });
+      }));
     });
   }
 
@@ -462,14 +1039,40 @@
   }
 
   // levarFoco=false quando o clique foi no rodape: so marca a sessao.
+  // As 10 sessoes usadas por ultimo, para a lista Recentes no topo da lateral.
+  function recentes() {
+    return guias.flatMap(g => Arvore.sessoes(g.raiz).filter(s => s.usada).map(s => ({ g, s })))
+      .sort((x, y) => y.s.usada - x.s.usada).slice(0, 10);
+  }
+
+  function marcarUso(sessaoId) {
+    const g = guiaDaSessao(sessaoId);
+    if (!g) return;
+    const s = Arvore.achar(g.raiz, sessaoId).no;
+    const antes = recentes().map(r => r.s.id).join();
+    s.usada = Date.now();
+    if (recentes().map(r => r.s.id).join() === antes) return;   // ordem igual: nada muda na tela
+    salvar();
+    // Renomeando algo na lateral: redesenhar agora apagaria o campo de nome.
+    if (estilo === 'lateral' && !elGuias.querySelector('.editando')) {
+      desenharGuias();
+      desenharAvisos();
+    }
+  }
+
   function focar(sessaoId, levarFoco = true) {
+    marcarUso(sessaoId);
     if (sessaoAtiva !== sessaoId) {
       sessaoAtiva = sessaoId;
-      document.querySelectorAll('.sessao').forEach(el => {
+      // No empilhado varias guias estao na tela: ativa e a do painel clicado.
+      const g = guiaDaSessao(sessaoId);
+      if (g) guiaAtiva = g.id;
+      document.querySelectorAll('.sessao, .item-sessao').forEach(el => {
         el.classList.toggle('ativa', el.dataset.id === sessaoId);
       });
     }
     marcarVistas([sessaoId]);
+    soltarSegurada(sessaoId);
     if (!levarFoco) return;
     const reg = terms.get(sessaoId);
     if (reg && reg.aberto) reg.term.focus();
@@ -477,9 +1080,15 @@
 
   // ---------- acoes ----------
 
-  function novaGuia(pasta) {
+  function novaGuia(pasta, canteiro) {
     const s = Arvore.sessao(pasta);
     const g = { id: Arvore.novoId('g'), nome: nomeDe(pasta), pasta, raiz: s };
+    if (grupos && grupos.length) {
+      const atual = guiaDe(guiaAtiva);
+      g.canteiro = canteiro || (atual && grupoDe(atual).id) || grupos[0].id;
+      const gr = grupoDe(g);
+      if (gr) gr.aberto = true;
+    }
     guias.push(g);
     guiaAtiva = g.id;
     sessaoAtiva = s.id;
@@ -539,6 +1148,82 @@
     desenharPalco(g);
   }
 
+  // ---------- colheita: a conversa acabou ----------
+
+  // Colher fecha o painel e o claude, e guarda a conversa no caderno (Paradas,
+  // no pe da lateral), de onde Retomar abre ela de novo.
+  function colherSessao(sessaoId) {
+    const g = guiaDaSessao(sessaoId);
+    if (!g) return;
+    const s = Arvore.achar(g.raiz, sessaoId).no;
+    vscode.postMessage({ t: 'colhido', registro: {
+      id: s.id, pasta: s.pasta, nome: rotuloSessao(s), conversa: s.conversa || '', transcrito: s.transcrito || '',
+      modelo: s.modelo || '', esforco: s.esforco || '', guia: g.nome, canteiro: g.canteiro || canteiroId,
+    } });
+    naoVistas.delete(sessaoId);
+    fecharSessao(sessaoId);
+  }
+
+  // Canteiro recolhido esconde a pasta: abre os dois para ela aparecer.
+  function mostrarGuia(g) {
+    g.aberta = true;
+    const gr = grupoDe(g);
+    if (gr && gr.aberto === false) {
+      gr.aberto = true;
+      vscode.postMessage({ t: 'grupo', canteiro: gr.id, aberto: true });
+    }
+  }
+
+  function irParaSessao(g, s) {
+    mostrarGuia(g);
+    guiaAtiva = g.id;
+    sessaoAtiva = s.id;
+    salvar();
+    desenhar();
+    requestAnimationFrame(() => focar(s.id));
+  }
+
+  // Parada volta para a barra: o clique conta como uso.
+  function retomarParada(g, s) {
+    s.usada = Date.now();
+    irParaSessao(g, s);
+  }
+
+  // Colhida volta como painel novo na pasta dela (ou numa guia nova), na
+  // mesma conversa.
+  function retomarColhida(reg) {
+    const nova = Arvore.sessao(reg.pasta, reg);
+    nova.conversa = reg.conversa || '';
+    nova.transcrito = reg.transcrito || '';
+    nova.nome = reg.nome && reg.nome !== nomeDe(reg.pasta) ? reg.nome : '';
+    nova.usada = Date.now();
+    if (nova.conversa) restauradas.add(nova.id);
+    const k = chavePasta(reg.pasta);
+    let g = guias.find(x => chavePasta(x.pasta) === k && (!grupos || x.canteiro === reg.canteiro))
+      || guias.find(x => chavePasta(x.pasta) === k);
+    if (g) {
+      g.raiz = Arvore.dividir(g.raiz, Arvore.primeira(g.raiz).id, 'linha', nova);
+    } else {
+      g = { id: Arvore.novoId('g'), nome: reg.guia || nomeDe(reg.pasta), pasta: reg.pasta, raiz: nova };
+      if (grupos && grupos.length) g.canteiro = grupos.some(x => x.id === reg.canteiro) ? reg.canteiro : grupos[0].id;
+      guias.push(g);
+    }
+    vscode.postMessage({ t: 'retomado', id: reg.id });
+    irParaSessao(g, nova);
+  }
+
+  // Semente vira conversa: painel novo na pasta, com o texto como primeiro
+  // pedido (o host digita quando o claude estiver pronto).
+  function plantar(g, semente) {
+    const base = Arvore.primeira(g.raiz);
+    const nova = Arvore.sessao(g.pasta, base);
+    nova.pedido = semente.texto;
+    nova.usada = Date.now();
+    g.raiz = Arvore.dividir(g.raiz, base.id, 'linha', nova);
+    vscode.postMessage({ t: 'semente', pasta: g.pasta, remover: semente.id });
+    irParaSessao(g, nova);
+  }
+
   function fecharGuia(guiaId) {
     const g = guiaDe(guiaId);
     if (!g) return;
@@ -588,7 +1273,7 @@
   // A sessao esta na tela agora? Guia ativa, painel visivel e janela com foco.
   function naTela(sessaoId) {
     const g = guiaDaSessao(sessaoId);
-    return !!g && g.id === guiaAtiva && document.visibilityState === 'visible' && document.hasFocus();
+    return !!g && visiveis().includes(g) && document.visibilityState === 'visible' && document.hasFocus();
   }
 
   function marcarVistas(ids) {
@@ -649,7 +1334,14 @@
       const rot = el.querySelector('.aviso');
       if (rot) rot.textContent = t === 'atencao' ? 'esperando você' : t === 'respondeu' ? 'respondeu' : '';
     });
-    elGuias.querySelectorAll('.guia').forEach(el => {
+    document.querySelectorAll('.item-sessao').forEach(el => {
+      el.dataset.aviso = naoVistas.get(el.dataset.id) || '';
+    });
+    document.querySelectorAll('.cab-grupo').forEach(el => {
+      const gr = (grupos || []).find(x => x.id === el.dataset.id);
+      el.dataset.aviso = gr ? (pior(guiasDoGrupo(gr).flatMap(g => Arvore.sessoes(g.raiz).map(s => s.id))) || '') : '';
+    });
+    document.querySelectorAll('.guia, .cab-pasta').forEach(el => {
       const g = guiaDe(el.dataset.id);
       el.dataset.aviso = g ? (pior(Arvore.sessoes(g.raiz).map(s => s.id)) || '') : '';
     });
@@ -666,16 +1358,59 @@
 
   // Voltou para a janela: o que esta na tela conta como visto.
   window.addEventListener('focus', () => {
-    const g = guiaDe(guiaAtiva);
-    if (g) marcarVistas(Arvore.sessoes(g.raiz).map(s => s.id));
+    visiveis().forEach(g => marcarVistas(Arvore.sessoes(g.raiz).map(s => s.id)));
   });
 
   // ---------- nome da sessao ----------
 
   const rotuloSessao = s => s.nome || nomeDe(s.pasta);
+  // O titulo do claude vem com sinal de estado na frente (✳, spinner).
+  const semSinal = t => String(t || '').replace(/^[^\p{L}\p{N}]+/u, '');
 
-  // Redesenha so o rotulo da sessao. A guia nunca muda: e sempre a pasta.
+  // ---------- onde parou, paradas, sementes ----------
+
+  // Mesma conta do host: a semente e da pasta, nao da guia.
+  const chavePasta = p => String(p || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const sementesDe = g => sementes[chavePasta(g.pasta)] || [];
+  const diasParada = s => Arvore.parada(s, (resumos.get(s.id) || {}).pedido, Date.now(), paradaDias);
+
+  function colhidasNaSemana() {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));   // segunda-feira
+    return caderno.filter(r => r.quando >= d.getTime()).length;
+  }
+
+  // Trabalhando: o claude poe um sinal girando no titulo; parado, e o ✳.
+  function trabalhando(s) {
+    const reg = terms.get(s.id);
+    return !!reg && reg.aberto && reg.vivo && !reg.segurada && /^[^\p{L}\p{N}\s✳]/u.test(s.nome || '');
+  }
+
+  // A segunda linha da sessao na lateral: a ultima coisa que o claude disse.
+  function bilheteDe(s) {
+    if (trabalhando(s)) return { texto: 'trabalhando…', classe: 'trabalhando' };
+    const r = resumos.get(s.id);
+    if (!r || !r.fala) return null;
+    return { texto: r.fala, classe: r.pergunta ? 'pergunta' : '' };
+  }
+
+  function pintarBilhete(s, el) {
+    const b = bilheteDe(s);
+    el.textContent = b ? b.texto : '';
+    el.title = b ? b.texto : '';
+    el.className = 'bil' + (b && b.classe ? ' ' + b.classe : '');
+    el.hidden = !b;
+  }
+
+  function atualizarBilhete(s) {
+    document.querySelectorAll('.item-sessao[data-id="' + s.id + '"] .bil').forEach(el => pintarBilhete(s, el));
+  }
+
+  // Redesenha so o rotulo da sessao.
   function atualizarNome(s) {
+    atualizarBilhete(s);
+    document.querySelectorAll('.item-sessao[data-id="' + s.id + '"] .nome').forEach(x => { x.textContent = rotuloSessao(s); });
     const el = document.querySelector('.sessao[data-id="' + s.id + '"] .nome');
     if (!el || el.classList.contains('editando')) return;
     el.textContent = rotuloSessao(s);
@@ -685,36 +1420,49 @@
   // O nome vira um campo ali mesmo: Enter salva, Esc desiste, vazio volta ao
   // nome da pasta. Sem dialogo, porque voce renomeia varias seguidas.
   function renomearSessao(s, elNome) {
-    if (elNome.querySelector('input')) return;
-    const campo = document.createElement('input');
-    campo.className = 'campo-nome';
-    campo.value = s.nome || '';
-    campo.placeholder = nomeDe(s.pasta);
-    campo.setAttribute('aria-label', 'Nome desta sessão');
-    campo.title = 'Enter salva, Esc desiste, vazio volta ao nome da pasta';
-
-    // Barra arrastavel impede selecionar texto dentro do campo.
-    const barra = elNome.closest('.barra');
-    if (barra) barra.draggable = false;
-
-    let encerrado = false;
-    const encerrar = guardar => {
-      if (encerrado) return;
-      encerrado = true;
-      if (barra) barra.draggable = true;
-      if (guardar) {
-        const novo = campo.value.trim();
-        const mudou = novo !== (s.nome || '');
-        s.nome = novo;
-        salvar();
-        // /rename muda a conversa no claude, nao so o rotulo daqui: o nome
-        // novo vale no /resume e em qualquer outra janela.
-        if (mudou && novo) comando(s.id, '/rename ' + novo);
-      }
-      elNome.classList.remove('editando');
+    editarNome(elNome, s.nome || '', nomeDe(s.pasta), 'Nome desta sessão', '.barra', novo => {
+      const mudou = novo !== (s.nome || '');
+      s.nome = novo;
+      salvar();
+      // /rename muda a conversa no claude, nao so o rotulo daqui: o nome
+      // novo vale no /resume e em qualquer outra janela.
+      if (mudou && novo) comando(s.id, '/rename ' + novo);
+    }, () => {
       elNome.textContent = rotuloSessao(s);
       elNome.classList.toggle('herdado', !s.nome);
       atualizarNome(s);
+    });
+  }
+
+  // Guia guarda o nome escolhido em g.nome; vazio volta ao nome da pasta.
+  function renomearGuia(g, elNome) {
+    editarNome(elNome, g.nome === nomeDe(g.pasta) ? '' : g.nome, nomeDe(g.pasta), 'Nome desta guia', '.guia, .cab-pasta', novo => {
+      g.nome = novo || nomeDe(g.pasta);
+      salvar();
+    }, () => { elNome.textContent = g.nome; });
+  }
+
+  function editarNome(elNome, valor, vazio, rotulo, seletorArrastavel, guardar, redesenhar) {
+    if (elNome.querySelector('input')) return;
+    const campo = document.createElement('input');
+    campo.className = 'campo-nome';
+    campo.value = valor;
+    campo.placeholder = vazio;
+    campo.setAttribute('aria-label', rotulo);
+    campo.title = 'Enter salva, Esc desiste, vazio volta ao nome da pasta';
+
+    // Pai arrastavel impede selecionar texto dentro do campo.
+    const barra = elNome.closest(seletorArrastavel);
+    if (barra) barra.draggable = false;
+
+    let encerrado = false;
+    const encerrar = ok => {
+      if (encerrado) return;
+      encerrado = true;
+      if (barra) barra.draggable = true;
+      if (ok) guardar(campo.value.trim());
+      elNome.classList.remove('editando');
+      redesenhar();
     };
     campo.addEventListener('keydown', ev => {
       ev.stopPropagation(); // Ctrl+\ e companhia nao valem enquanto digita
@@ -756,7 +1504,30 @@
     reiniciar: '<svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><polyline points="13 2.5 13 5 10.5 5"/></svg>',
     renomear: '<svg viewBox="0 0 16 16"><path d="M11.5 2.5 13.5 4.5 5.5 12.5 3 13 3.5 10.5z"/></svg>',
     fechar: '<svg viewBox="0 0 16 16"><line x1="4" y1="4" x2="12" y2="12"/><line x1="12" y1="4" x2="4" y2="12"/></svg>',
+    ditar: '<svg viewBox="0 0 16 16"><rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg>',
+    anexar: '<svg viewBox="0 0 16 16"><path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L10 4.9"/></svg>',
     flutuar: '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="9" height="7" rx="1.2"/><rect x="5.5" y="6.5" width="9" height="7" rx="1.2"/></svg>',
+    sempre: '<svg viewBox="0 0 16 16"><path d="M6 2h4l-.5 4 2.5 2.5H4L6.5 6z"/><line x1="8" y1="8.5" x2="8" y2="14"/></svg>',
+    mudou: '<svg viewBox="0 0 16 16"><line x1="8" y1="2.5" x2="8" y2="8.5"/><line x1="5" y1="5.5" x2="11" y2="5.5"/><line x1="5" y1="12.5" x2="11" y2="12.5"/></svg>',
+    obsidian: '<svg viewBox="0 0 16 16"><path d="M8 1.5 12.5 6 11 13.5 8 14.5 4 12 3.5 6z"/><path d="M8 1.5 7 7l1 7.5"/></svg>',
+    seta: '<svg viewBox="0 0 16 16"><polyline points="6 4 10 8 6 12"/></svg>',
+    mais: '<svg viewBox="0 0 16 16"><line x1="8" y1="3" x2="8" y2="13"/><line x1="3" y1="8" x2="13" y2="8"/></svg>',
+    expandir: '<svg viewBox="0 0 16 16"><polyline points="4 4 8 7 12 4"/><polyline points="4 9 8 12 12 9"/></svg>',
+    recolher: '<svg viewBox="0 0 16 16"><polyline points="4 7 8 4 12 7"/><polyline points="4 12 8 9 12 12"/></svg>',
+    estilo_guias: '<svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><line x1="2" y1="6" x2="14" y2="6"/><line x1="6.5" y1="2.5" x2="6.5" y2="6"/></svg>',
+    estilo_lateral: '<svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><line x1="6" y1="2.5" x2="6" y2="13.5"/></svg>',
+    estilo_empilhado: '<svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="5" rx="1"/><rect x="2" y="9" width="12" height="5" rx="1"/></svg>',
+    colher: '<svg viewBox="0 0 16 16"><polyline points="3.5 8.5 6.5 11.5 12.5 4.5"/></svg>',
+    broto: '<svg viewBox="0 0 16 16"><path d="M8 14V8"/><path d="M8 8C8 5 6 3.5 3 3.5 3 6.5 5 8 8 8z"/><path d="M8 9.5c0-2.5 1.8-4 4.5-4 0 2.7-1.8 4-4.5 4z"/></svg>',
+  };
+
+  // Sessao que recebe o ditado de fora agora (o host avisa).
+  let ditandoEm = null;
+  const TITULO_DITAR = 'Ditar de fora: com qualquer janela na frente, o que você fala vai para o prompt desta sessão (clique de novo para parar)';
+
+  const TITULO_SEMPRE = {
+    true: 'Sempre ativa: sobe sozinha ao abrir o VS Code (clique para soltar)',
+    false: 'Fixar: esta sessão sobe sozinha ao abrir o VS Code, para a Nina',
   };
 
   function botao(acao, titulo, icone) {
@@ -844,12 +1615,17 @@
     aviso.className = 'aviso';
     const acoes = document.createElement('span');
     acoes.className = 'acoes';
+    const sempre = botao('sempre', TITULO_SEMPRE[!!s.sempre], ICONE.sempre);
+    sempre.classList.toggle('ligado', !!s.sempre);
     acoes.append(
+      botao('anexar', 'Anexar arquivo ao prompt', ICONE.anexar),
+      sempre,
       botao('renomear', 'Renomear esta sessão', ICONE.renomear),
       botao('flutuar', 'Janela flutuante só desta sessão', ICONE.flutuar),
       botao('lado', 'Dividir ao lado (Ctrl+\\)', ICONE.lado),
       botao('baixo', 'Dividir abaixo (Ctrl+Shift+\\)', ICONE.baixo),
       botao('reiniciar', 'Reiniciar sessão', ICONE.reiniciar),
+      botao('colher', 'Colher: a conversa acabou. Sai da tela e fica em Paradas, de onde volta com um clique', ICONE.colher),
       botao('fechar', 'Fechar sessão', ICONE.fechar)
     );
     acoes.addEventListener('click', ev => {
@@ -857,14 +1633,27 @@
       if (!b) return;
       ev.stopPropagation();
       const a = b.dataset.acao;
-      if (a === 'renomear') renomearSessao(s, nome);
+      if (a === 'sempre') {
+        s.sempre = !s.sempre;
+        b.classList.toggle('ligado', s.sempre);
+        b.title = TITULO_SEMPRE[s.sempre];
+        b.setAttribute('aria-label', b.title);
+        salvar();
+      } else if (a === 'anexar') vscode.postMessage({ t: 'anexar', id: s.id, pasta: s.pasta });
+      else if (a === 'renomear') renomearSessao(s, nome);
       else if (a === 'flutuar') flutuarSessao(s.id);
       else if (a === 'lado') dividir(s.id, 'linha');
       else if (a === 'baixo') dividir(s.id, 'coluna');
       else if (a === 'reiniciar') confirmarNoBotao(b, 'reiniciar?', () => reiniciar(s.id));
+      else if (a === 'colher') colherSessao(s.id);
       else if (a === 'fechar') confirmarNoBotao(b, 'fechar?', () => fecharSessao(s.id));
     });
-    barra.append(nome, aviso, estado, acoes);
+    // Numero que a Nina usa para chamar esta sessao.
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = s.num ? '#' + s.num : '';
+    num.title = 'Número desta sessão (para a Nina)';
+    barra.append(num, nome, aviso, estado, acoes);
     barra.addEventListener('mousedown', () => focar(s.id));
 
     if (s.flutuando) {
@@ -885,6 +1674,8 @@
     }
 
     const reg = criarTerm(s);
+    // O rodape vive fora da tela enquanto a guia esta escondida: acerta o microfone na volta.
+    reg.rodape.querySelector('[data-acao="ditar"]').classList.toggle('ligado', ditandoEm === s.id);
     el.append(barra, reg.host, reg.rodape);
     return el;
   }
@@ -935,6 +1726,10 @@
     return d;
   }
 
+  // Cor de cada pasta no empilhado, pela posicao da guia.
+  const CORES = ['#2f6fb5', '#23784f', '#9a6212', '#b33a36', '#7d3f99', '#127a68', '#a8501a', '#4058c9'];
+  const corDa = g => CORES[Math.max(0, guias.indexOf(g)) % CORES.length];
+
   function desenharPalco(g) {
     let p = palcos.get(g.id);
     if (!p) {
@@ -944,101 +1739,782 @@
       elPalco.appendChild(p);
     }
     // Os hosts dos terminais sao reaproveitados: mover no DOM nao mata o xterm.
-    p.replaceChildren(desenharNo(g.raiz));
-    p.hidden = g.id !== guiaAtiva;
-    if (!p.hidden) {
-      if (document.hasFocus()) marcarVistas(Arvore.sessoes(g.raiz).map(s => s.id));
+    const arvore = desenharNo(g.raiz);
+    if (estilo === 'empilhado') {
+      const corpo = document.createElement('div');
+      corpo.className = 'palco-corpo';
+      corpo.style.height = (g.altura || 320) + 'px';
+      corpo.style.borderLeftColor = corDa(g);
+      corpo.append(arvore);
+      p.replaceChildren(cabecalhoPasta(g), corpo, alcaAltura(g, corpo));
+      p.classList.toggle('recolhida', g.aberta === false);
+      p.hidden = false;
+    } else {
+      p.classList.remove('recolhida');
+      p.replaceChildren(arvore);
+      p.hidden = g.id !== guiaAtiva;
+    }
+    if (!visiveis().includes(g)) {
       desenharAvisos();
-      ajustarVisiveis();
-      if (sessaoAtiva) requestAnimationFrame(() => {
-        const reg = terms.get(sessaoAtiva);
-        if (reg && reg.aberto) reg.term.focus();
+      return;
+    }
+    Arvore.sessoes(g.raiz).forEach(s => alinharRolagem(terms.get(s.id)));
+    if (document.hasFocus()) marcarVistas(Arvore.sessoes(g.raiz).map(s => s.id));
+    desenharAvisos();
+    ajustarVisiveis();
+    if (sessaoAtiva && guiaDaSessao(sessaoAtiva) === g) requestAnimationFrame(() => {
+      const reg = terms.get(sessaoAtiva);
+      if (reg && reg.aberto) reg.term.focus();
+    });
+  }
+
+  function alternarPasta(g) {
+    g.aberta = g.aberta === false;
+    salvar();
+    desenhar();
+  }
+
+  function setaPasta(g) {
+    const aberta = g.aberta !== false;
+    const b = botao('seta', (aberta ? 'Recolher ' : 'Expandir ') + g.nome, ICONE.seta);
+    b.classList.add('seta-pasta');
+    b.setAttribute('aria-expanded', String(aberta));
+    b.addEventListener('click', ev => {
+      ev.stopPropagation();
+      alternarPasta(g);
+    });
+    return b;
+  }
+
+  // Sessao como linha de lista: clique leva ate ela (abre a pasta se preciso).
+  // comBilhete: segunda linha com onde ela parou (pastas da lateral).
+  function itemSessao(g, s, comBilhete = false) {
+    const b = document.createElement('button');
+    b.className = 'item-sessao' + (s.id === sessaoAtiva ? ' ativa' : '');
+    b.dataset.id = s.id;
+    b.title = s.pasta;
+    const ponto = document.createElement('span');
+    ponto.className = 'ponto-aviso';
+    const nome = document.createElement('span');
+    nome.className = 'nome';
+    nome.textContent = rotuloSessao(s);
+    // Mesmo numero da barra do painel, o que a Nina usa para chamar a sessao.
+    const num = document.createElement('span');
+    num.className = 'num';
+    num.textContent = s.num ? '#' + s.num : '';
+    if (comBilhete) {
+      b.classList.add('duas');
+      const col = document.createElement('span');
+      col.className = 'col';
+      const linha1 = document.createElement('span');
+      linha1.className = 'linha1';
+      linha1.append(num, nome);
+      const bil = document.createElement('span');
+      col.append(linha1, bil);
+      pintarBilhete(s, bil);
+      b.append(ponto, col);
+    } else b.append(ponto, num, nome);
+    b.addEventListener('click', ev => {
+      ev.stopPropagation();
+      if (estilo === 'empilhado') g.aberta = true;
+      guiaAtiva = g.id;
+      sessaoAtiva = s.id;
+      salvar();
+      desenhar();
+      requestAnimationFrame(() => {
+        const p = palcos.get(g.id);
+        if (estilo === 'empilhado' && p) p.scrollIntoView({ block: 'nearest' });
+        focar(s.id);
+      });
+    });
+    return b;
+  }
+
+  // Cabecalho da pasta no empilhado. As sessoes ficam nele com o aviso de
+  // cada uma, para ver quem chamou mesmo com a pasta recolhida.
+  function cabecalhoPasta(g) {
+    const cab = document.createElement('div');
+    cab.className = 'cab-pasta';
+    cab.dataset.id = g.id;
+    cab.title = g.pasta;
+    const nome = document.createElement('span');
+    nome.className = 'rotulo-pasta';
+    nome.style.background = corDa(g);
+    nome.textContent = g.nome;
+    nome.title = g.pasta + '\nDuplo clique renomeia.';
+    nome.addEventListener('dblclick', ev => {
+      ev.stopPropagation();
+      renomearGuia(g, nome);
+    });
+    nome.addEventListener('click', ev => { if (nome.classList.contains('editando')) ev.stopPropagation(); });
+    const lista = Arvore.sessoes(g.raiz);
+    const qtd = document.createElement('span');
+    qtd.className = 'qtd';
+    qtd.textContent = lista.length;
+    const itens = document.createElement('span');
+    itens.className = 'itens-pasta';
+    lista.forEach(s => itens.appendChild(itemSessao(g, s)));
+    const x = botao('fechar', 'Fechar pasta e todas as sessões dela', ICONE.fechar);
+    x.addEventListener('click', ev => {
+      ev.stopPropagation();
+      confirmarNoBotao(x, 'fechar?', () => fecharGuia(g.id));
+    });
+    cab.append(setaPasta(g), nome, qtd, itens, x);
+    if (grupos) {
+      cab.draggable = true;
+      cab.addEventListener('dragstart', ev => {
+        ev.dataTransfer.setData(TIPO_GUIA, g.id);
+        ev.dataTransfer.effectAllowed = 'move';
+        cab.classList.add('arrastada');
+      });
+      cab.addEventListener('dragend', () => cab.classList.remove('arrastada'));
+      aceitarPasta(cab, (ev, id) => {
+        const r = cab.getBoundingClientRect();
+        moverGuia(id, grupoDe(g), g, ev.clientY < r.top + r.height / 2);
       });
     }
+    // Clique no vazio do cabecalho abre ou recolhe, como no Planka.
+    cab.addEventListener('click', ev => { if (ev.target === cab || ev.target === itens) alternarPasta(g); });
+    return cab;
+  }
+
+  function alcaAltura(g, corpo) {
+    const a = document.createElement('div');
+    a.className = 'alca';
+    a.title = 'Arraste para mudar a altura. Duplo clique volta ao padrão.';
+    a.addEventListener('mousedown', ev => {
+      ev.preventDefault();
+      const y0 = ev.clientY;
+      const h0 = corpo.offsetHeight;
+      document.body.classList.add('arrastando-y');
+      const mover = e => {
+        g.altura = Math.max(120, Math.round(h0 + e.clientY - y0));
+        corpo.style.height = g.altura + 'px';
+        ajustarVisiveis();
+      };
+      const soltar = () => {
+        window.removeEventListener('mousemove', mover);
+        window.removeEventListener('mouseup', soltar);
+        document.body.classList.remove('arrastando-y');
+        salvar();
+      };
+      window.addEventListener('mousemove', mover);
+      window.addEventListener('mouseup', soltar);
+    });
+    a.addEventListener('dblclick', () => {
+      delete g.altura;
+      corpo.style.height = '320px';
+      salvar();
+      ajustarVisiveis();
+    });
+    return a;
   }
 
   const TIPO_GUIA = 'application/x-canteiro-guia';
+  const TIPO_GRUPO = 'application/x-canteiro-grupo';
   const TIPO_SESSAO = 'application/x-canteiro-sessao';
 
-  function desenharGuias() {
-    elGuias.replaceChildren();
-    guias.forEach(g => {
-      const b = document.createElement('div');
-      b.className = 'guia';
-      b.dataset.id = g.id;
-      b.setAttribute('role', 'tab');
-      b.tabIndex = 0;
-      b.setAttribute('aria-selected', g.id === guiaAtiva ? 'true' : 'false');
-      b.title = g.pasta + '\nArraste para mudar a ordem.';
-      b.draggable = true;
-      b.addEventListener('dragstart', ev => {
-        ev.dataTransfer.setData(TIPO_GUIA, g.id);
-        ev.dataTransfer.effectAllowed = 'move';
-        b.classList.add('arrastada');
-      });
-      b.addEventListener('dragend', () => {
-        b.classList.remove('arrastada');
-        elGuias.querySelectorAll('.guia').forEach(x => x.classList.remove('antes', 'depois'));
-      });
-      b.addEventListener('dragover', ev => {
-        if (!ev.dataTransfer.types.includes(TIPO_GUIA)) return;
-        ev.preventDefault();
-        ev.dataTransfer.dropEffect = 'move';
-        const r = b.getBoundingClientRect();
-        const antes = ev.clientX < r.left + r.width / 2;
-        b.classList.toggle('antes', antes);
-        b.classList.toggle('depois', !antes);
-      });
-      b.addEventListener('dragleave', () => b.classList.remove('antes', 'depois'));
-      b.addEventListener('drop', ev => {
-        const arrastada = ev.dataTransfer.getData(TIPO_GUIA);
-        b.classList.remove('antes', 'depois');
-        if (!arrastada) return;
-        ev.preventDefault();
-        const r = b.getBoundingClientRect();
-        guias = Arvore.reordenar(guias, arrastada, g.id, ev.clientX < r.left + r.width / 2);
-        salvar();
-        desenharGuias();
-        desenharAvisos();
-      });
+  const ESTILOS = [['guias', 'Estilo: guias no topo'], ['lateral', 'Estilo: lista na lateral'], ['empilhado', 'Estilo: pastas empilhadas']];
 
-      const ponto = document.createElement('span');
-      ponto.className = 'ponto-aviso';
-      const nome = document.createElement('span');
-      nome.className = 'nome';
-      nome.textContent = g.nome;
-      const qtd = document.createElement('span');
-      qtd.className = 'qtd';
-      qtd.textContent = Arvore.sessoes(g.raiz).length;
-      const x = document.createElement('button');
-      x.className = 'fechar-guia';
-      x.title = 'Fechar guia e todas as sessões dela';
-      x.setAttribute('aria-label', x.title);
-      x.innerHTML = ICONE.fechar;
-      x.addEventListener('click', ev => {
-        ev.stopPropagation();
-        confirmarNoBotao(x, 'fechar?', () => fecharGuia(g.id));
-      });
+  // Guias <-> lista troca de aba: quem faz e o host. Entre os dois estilos de
+  // lista e so redesenhar aqui.
+  function mudarEstilo(e) {
+    if (e === estilo) return;
+    vscode.postMessage({ t: 'estilo', estilo: e });
+    if (estilo === 'guias' || e === 'guias') return;
+    estilo = e;
+    document.body.dataset.estilo = e;
+    desenhar();
+  }
 
-      b.append(ponto, nome, qtd, x);
-      const ativar = () => {
-        if (guiaAtiva === g.id) return;
-        guiaAtiva = g.id;
-        sessaoAtiva = Arvore.primeira(g.raiz).id;
-        desenhar();
-      };
-      b.addEventListener('click', ativar);
-      b.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') ativar(); });
-      elGuias.appendChild(b);
+  function seletorEstilo() {
+    const grupo = document.createElement('div');
+    grupo.className = 'seletor-estilo';
+    grupo.setAttribute('role', 'group');
+    grupo.setAttribute('aria-label', 'Estilo do canteiro');
+    ESTILOS.forEach(([id, titulo]) => {
+      const b = botao('estilo', titulo, ICONE['estilo_' + id]);
+      b.setAttribute('aria-pressed', String(id === estilo));
+      b.addEventListener('click', () => mudarEstilo(id));
+      grupo.appendChild(b);
     });
+    return grupo;
+  }
 
+  function todasAsPastas(aberta) {
+    guias.forEach(g => { g.aberta = aberta; });
+    (grupos || []).forEach(gr => {
+      gr.aberto = aberta;
+      vscode.postMessage({ t: 'grupo', canteiro: gr.id, aberto: aberta });
+    });
+    salvar();
+    desenhar();
+  }
+
+  // Pasta vai para o canteiro `gr` (aba unica). Com `alvo` fica antes ou
+  // depois dele; sem, vai para o fim do canteiro. Os terminais seguem vivos.
+  function moverGuia(id, gr, alvo, antes) {
+    const g = guiaDe(id);
+    if (!g || !gr) return;
+    g.canteiro = gr.id;
+    if (gr.aberto === false) {
+      gr.aberto = true;
+      vscode.postMessage({ t: 'grupo', canteiro: gr.id, aberto: true });
+    }
+    if (alvo) {
+      if (alvo.id !== id) guias = Arvore.reordenar(guias, id, alvo.id, antes);
+    } else {
+      guias = guias.filter(x => x !== g);
+      const ultima = guiasDoGrupo(gr).pop();
+      guias.splice(ultima ? guias.indexOf(ultima) + 1 : guias.length, 0, g);
+    }
+    salvar();
+    desenhar();
+  }
+
+  // Soltar pasta arrastada em cima de el. `onde(ev)` diz o que fazer com ela.
+  function aceitarPasta(el, onde) {
+    el.addEventListener('dragover', ev => {
+      if (!ev.dataTransfer.types.includes(TIPO_GUIA)) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      el.classList.add('soltando-pasta');
+    });
+    el.addEventListener('dragleave', () => el.classList.remove('soltando-pasta'));
+    el.addEventListener('drop', ev => {
+      el.classList.remove('soltando-pasta');
+      const id = ev.dataTransfer.getData(TIPO_GUIA);
+      if (!id) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      onde(ev, id);
+    });
+  }
+
+  function alternarGrupo(gr) {
+    gr.aberto = gr.aberto === false;
+    vscode.postMessage({ t: 'grupo', canteiro: gr.id, aberto: gr.aberto });
+    desenhar();
+  }
+
+  // Cabecalho do canteiro nos estilos de lista: seta, nome, quantas pastas e
+  // + para abrir pasta nele. Duplo clique no nome renomeia o canteiro.
+  function cabecalhoGrupo(gr) {
+    const cab = document.createElement('div');
+    cab.className = 'cab-grupo';
+    cab.dataset.id = gr.id;
+    const aberto = gr.aberto !== false;
+    const seta = botao('seta', (aberto ? 'Recolher ' : 'Expandir ') + gr.nome, ICONE.seta);
+    seta.classList.add('seta-pasta');
+    seta.setAttribute('aria-expanded', String(aberto));
+    seta.addEventListener('click', ev => {
+      ev.stopPropagation();
+      alternarGrupo(gr);
+    });
+    const ponto = document.createElement('span');
+    ponto.className = 'ponto-aviso';
+    const nome = document.createElement('span');
+    nome.className = 'nome';
+    nome.textContent = gr.nome;
+    nome.title = 'Canteiro ' + gr.nome + '\nDuplo clique renomeia.';
+    nome.addEventListener('dblclick', ev => {
+      ev.stopPropagation();
+      vscode.postMessage({ t: 'renomear', canteiro: gr.id });
+    });
+    const qtd = document.createElement('span');
+    qtd.className = 'qtd';
+    qtd.textContent = guiasDoGrupo(gr).length;
+    qtd.title = 'Pastas neste canteiro';
+    const mais = botao('pasta', 'Abrir pasta no canteiro ' + gr.nome, ICONE.mais);
+    mais.addEventListener('click', ev => {
+      ev.stopPropagation();
+      vscode.postMessage({ t: 'escolherPasta', canteiro: gr.id });
+    });
+    // Tira o canteiro desta aba; ele volta pelo "Abrir canteiro".
+    const x = botao('fechar', 'Tirar o canteiro ' + gr.nome + ' desta lista', ICONE.fechar);
+    x.addEventListener('click', ev => {
+      ev.stopPropagation();
+      confirmarNoBotao(x, 'tirar?', () => vscode.postMessage({ t: 'tirarDaLista', canteiro: gr.id }));
+    });
+    cab.append(seta, ponto, nome, qtd, mais, x);
+    cab.addEventListener('click', ev => { if (ev.target === cab) alternarGrupo(gr); });
+    cab.title = 'Arraste para mudar a ordem dos canteiros.\nSolte uma pasta aqui para mover para ' + gr.nome + '.';
+    aceitarPasta(cab, (_ev, id) => moverGuia(id, gr, null));
+    // Arrastar o canteiro muda a ordem: solta antes ou depois do alvo.
+    cab.draggable = true;
+    cab.addEventListener('dragstart', ev => {
+      ev.dataTransfer.setData(TIPO_GRUPO, gr.id);
+      ev.dataTransfer.effectAllowed = 'move';
+      cab.classList.add('arrastada');
+    });
+    cab.addEventListener('dragend', () => {
+      cab.classList.remove('arrastada');
+      document.querySelectorAll('.cab-grupo').forEach(x => x.classList.remove('antes', 'depois'));
+    });
+    const antesDe = ev => {
+      const r = cab.getBoundingClientRect();
+      return ev.clientY < r.top + r.height / 2;
+    };
+    cab.addEventListener('dragover', ev => {
+      if (!ev.dataTransfer.types.includes(TIPO_GRUPO)) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      cab.classList.toggle('antes', antesDe(ev));
+      cab.classList.toggle('depois', !antesDe(ev));
+    });
+    cab.addEventListener('dragleave', () => cab.classList.remove('antes', 'depois'));
+    cab.addEventListener('drop', ev => {
+      const id = ev.dataTransfer.getData(TIPO_GRUPO);
+      cab.classList.remove('antes', 'depois');
+      if (!id || id === gr.id) return;
+      ev.preventDefault();
+      const movido = grupos.find(x => x.id === id);
+      if (!movido) return;
+      grupos = grupos.filter(x => x !== movido);
+      grupos.splice(grupos.indexOf(gr) + (antesDe(ev) ? 0 : 1), 0, movido);
+      vscode.postMessage({ t: 'ordemCanteiros', ids: grupos.map(x => x.id) });
+      desenhar();
+    });
+    return cab;
+  }
+
+  function botaoNovaPasta() {
     const mais = document.createElement('button');
     mais.className = 'nova-guia';
     mais.title = 'Nova guia com pasta';
     mais.setAttribute('aria-label', mais.title);
     mais.textContent = '+';
     mais.addEventListener('click', () => vscode.postMessage({ t: 'escolherPasta' }));
-    elGuias.appendChild(mais);
+    return mais;
+  }
+
+  function elementoGuia(g) {
+    // Na lateral a ordem e de cima para baixo.
+    const vertical = estilo === 'lateral';
+    const antesDe = (b, ev) => {
+      const r = b.getBoundingClientRect();
+      return vertical ? ev.clientY < r.top + r.height / 2 : ev.clientX < r.left + r.width / 2;
+    };
+    const b = document.createElement('div');
+    b.className = 'guia';
+    b.dataset.id = g.id;
+    b.setAttribute('role', 'tab');
+    b.tabIndex = 0;
+    b.setAttribute('aria-selected', g.id === guiaAtiva ? 'true' : 'false');
+    b.title = g.pasta + '\nDuplo clique no nome renomeia. Arraste para mudar a ordem.';
+    b.draggable = true;
+    b.addEventListener('dragstart', ev => {
+      ev.dataTransfer.setData(TIPO_GUIA, g.id);
+      ev.dataTransfer.effectAllowed = 'move';
+      b.classList.add('arrastada');
+    });
+    b.addEventListener('dragend', () => {
+      b.classList.remove('arrastada');
+      elGuias.querySelectorAll('.guia').forEach(x => x.classList.remove('antes', 'depois'));
+    });
+    b.addEventListener('dragover', ev => {
+      if (!ev.dataTransfer.types.includes(TIPO_GUIA)) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      const antes = antesDe(b, ev);
+      b.classList.toggle('antes', antes);
+      b.classList.toggle('depois', !antes);
+    });
+    b.addEventListener('dragleave', () => b.classList.remove('antes', 'depois'));
+    b.addEventListener('drop', ev => {
+      const arrastada = ev.dataTransfer.getData(TIPO_GUIA);
+      b.classList.remove('antes', 'depois');
+      if (!arrastada) return;
+      ev.preventDefault();
+      if (grupos) return moverGuia(arrastada, grupoDe(g), g, antesDe(b, ev));   // pode mudar de canteiro
+      guias = Arvore.reordenar(guias, arrastada, g.id, antesDe(b, ev));
+      salvar();
+      desenhar();
+    });
+
+    const ponto = document.createElement('span');
+    ponto.className = 'ponto-aviso';
+    const nome = document.createElement('span');
+    nome.className = 'nome';
+    nome.textContent = g.nome;
+    nome.addEventListener('dblclick', ev => {
+      ev.stopPropagation();
+      renomearGuia(g, nome);
+    });
+    nome.addEventListener('click', ev => { if (nome.classList.contains('editando')) ev.stopPropagation(); });
+    const qtd = document.createElement('span');
+    qtd.className = 'qtd';
+    qtd.textContent = Arvore.sessoes(g.raiz).length;
+    const x = document.createElement('button');
+    x.className = 'fechar-guia';
+    x.title = 'Fechar guia e todas as sessões dela';
+    x.setAttribute('aria-label', x.title);
+    x.innerHTML = ICONE.fechar;
+    x.addEventListener('click', ev => {
+      ev.stopPropagation();
+      confirmarNoBotao(x, 'fechar?', () => fecharGuia(g.id));
+    });
+
+    b.append(ponto, nome, qtd, x);
+    const ativar = () => {
+      if (guiaAtiva === g.id) return;
+      guiaAtiva = g.id;
+      sessaoAtiva = Arvore.primeira(g.raiz).id;
+      desenhar();
+    };
+    b.addEventListener('click', ativar);
+    b.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') ativar(); });
+    // Cada canteiro e uma aba do VS Code: entre elas nao da para arrastar.
+    if (!grupos) {
+      b.title += '\nClique direito move para outro canteiro.';
+      b.addEventListener('contextmenu', ev => {
+        ev.preventDefault();
+        vscode.postMessage({ t: 'moverGuia', guia: g.id });
+      });
+    }
+    return b;
+  }
+
+  function desenharGuias() {
+    elGuias.replaceChildren();
+    if (estilo === 'guias') {
+      elGuias.setAttribute('role', 'tablist');
+      guias.forEach(g => elGuias.appendChild(elementoGuia(g)));
+      const sobra = document.createElement('span');
+      sobra.className = 'sobra';
+      elGuias.append(botaoNovaPasta(), sobra, seletorEstilo());
+      return;
+    }
+    elGuias.removeAttribute('role');
+    const topo = document.createElement('div');
+    topo.className = 'topo-guias';
+    const titulo = document.createElement('span');
+    titulo.className = 'titulo-guias';
+    titulo.textContent = grupos ? 'Canteiros' : 'Pastas';
+    const expandir = botao('expandir', 'Expandir tudo', ICONE.expandir);
+    expandir.addEventListener('click', () => todasAsPastas(true));
+    const recolher = botao('recolher', 'Recolher tudo', ICONE.recolher);
+    recolher.addEventListener('click', () => todasAsPastas(false));
+    let novo = botaoNovaPasta();
+    if (grupos) {
+      novo = botao('canteiro', 'Novo canteiro', ICONE.mais);
+      novo.addEventListener('click', () => vscode.postMessage({ t: 'novoCanteiro' }));
+    }
+    topo.append(titulo, seletorEstilo(), expandir, recolher, novo);
+    elGuias.appendChild(topo);
+    if (estilo === 'empilhado') return;
+
+    const rec = recentes();
+    if (rec.length) {
+      const titulo = document.createElement('div');
+      titulo.className = 'titulo-recentes';
+      titulo.textContent = 'Recentes';
+      const itens = document.createElement('div');
+      itens.className = 'lista-sessoes recentes';
+      rec.forEach(({ g, s }) => {
+        const b = itemSessao(g, s);
+        if (s.nome) {
+          const pasta = document.createElement('span');
+          pasta.className = 'pasta-rec';
+          pasta.textContent = g.nome;
+          b.appendChild(pasta);
+        }
+        itens.appendChild(b);
+      });
+      elGuias.append(titulo, itens);
+    }
+
+
+    // Sessao parada sai da pasta e vai para Paradas, no pe. Pasta que fica
+    // sem nada (nem semente) sai junto; a que esta na tela fica.
+    const paradas = [];
+    const separar = g => {
+      const ativas = Arvore.sessoes(g.raiz).filter(s => {
+        const d = s.id === sessaoAtiva ? 0 : diasParada(s);
+        if (d) paradas.push({ g, s, d });
+        return !d;
+      });
+      return { g, ativas, sem: sementesDe(g), fica: ativas.length > 0 || sementesDe(g).length > 0 || g.id === guiaAtiva };
+    };
+    const pastas = lista => lista.forEach(({ g, ativas, sem, fica }) => {
+      if (!fica) return;
+      const b = elementoGuia(g);
+      b.prepend(setaPasta(g));
+      b.querySelector('.qtd').textContent = ativas.length;
+      b.insertBefore(botaoSemente(g), b.querySelector('.fechar-guia'));
+      elGuias.appendChild(b);
+      if (g.aberta === false) return;
+      const itens = document.createElement('div');
+      itens.className = 'lista-sessoes';
+      if (campoSemente && campoSemente.guia === g.id) itens.appendChild(campoDeSemente(g));
+      ativas.forEach(s => itens.appendChild(itemSessao(g, s, true)));
+      sem.forEach(x => itens.appendChild(linhaSemente(g, x)));
+      desenharContexto(g, itens);
+      elGuias.appendChild(itens);
+    });
+    if (!grupos) pastas(guias.map(separar));
+    else grupos.forEach(gr => {
+      const lista = guiasDoGrupo(gr).map(separar);
+      if (lista.length && !lista.some(x => x.fica)) return;   // canteiro so de paradas
+      const cab = cabecalhoGrupo(gr);
+      cab.querySelector('.qtd').textContent = lista.filter(x => x.fica).length;
+      elGuias.appendChild(cab);
+      if (gr.aberto !== false) pastas(lista);
+    });
+    desenharParadas(paradas);
+  }
+
+  // ---------- arquivos de contexto na lateral ----------
+
+  function haQuanto(quando) {
+    const min = Math.floor((Date.now() - quando) / 60000);
+    if (min < 1) return 'agora';
+    if (min < 60) return 'há ' + min + ' min';
+    if (min < 1440) return 'há ' + Math.floor(min / 60) + ' h';
+    if (min < 10080) return 'há ' + Math.floor(min / 1440) + ' d';
+    return new Date(quando).toLocaleDateString('pt-BR');
+  }
+
+  function desenharContexto(g, itens) {
+    const { regras, notas } = contexto.pastas[g.pasta] || { regras: [], notas: [] };
+    const aberto = contextoAberto.has(g.id);
+    const novos = [...regras, ...notas].filter(x => x.novo).length;
+    const cab = document.createElement('button');
+    cab.className = 'cab-contexto';
+    cab.setAttribute('aria-expanded', String(aberto));
+    cab.title = 'Arquivos que mudam como a IA funciona em ' + g.nome + ', e as notas criadas ou editadas';
+    const seta = document.createElement('span');
+    seta.className = 'seta-pasta';
+    seta.setAttribute('aria-expanded', String(aberto));
+    seta.innerHTML = ICONE.seta;
+    const nome = document.createElement('span');
+    nome.className = 'nome';
+    nome.textContent = 'Contexto da IA';
+    cab.append(seta, nome);
+    if (novos) {
+      const n = document.createElement('span');
+      n.className = 'qtd novos';
+      n.textContent = novos + (novos === 1 ? ' novidade' : ' novidades');
+      cab.appendChild(n);
+    }
+    cab.addEventListener('click', () => {
+      if (aberto) contextoAberto.delete(g.id);
+      else contextoAberto.add(g.id);
+      desenharGuias();
+      desenharAvisos();
+    });
+    itens.appendChild(cab);
+    if (!aberto) return;
+
+    const lista = document.createElement('div');
+    lista.className = 'contexto';
+    const secao = (titulo, itens, vazio) => {
+      const t = document.createElement('div');
+      t.className = 'titulo-recentes';
+      t.textContent = titulo;
+      lista.appendChild(t);
+      if (itens.length) return itens.forEach(x => lista.appendChild(itemContexto(x)));
+      const v = document.createElement('div');
+      v.className = 'contexto-vazio';
+      v.textContent = contexto.pronto ? vazio : 'Procurando arquivos…';
+      lista.appendChild(v);
+    };
+    if (novos) {
+      const b = document.createElement('button');
+      b.className = 'contexto-visto';
+      b.textContent = 'Marcar tudo como visto';
+      b.addEventListener('click', () => vscode.postMessage({ t: 'contextoVisto', pasta: g.pasta }));
+      lista.appendChild(b);
+    }
+    secao('Muda como a IA age', regras, 'Nenhum arquivo de regras encontrado.');
+    secao('Notas e documentos', notas, 'Nada criado ou editado ainda.');
+    itens.appendChild(lista);
+  }
+
+  function itemContexto(x) {
+    const el = document.createElement('div');
+    el.className = 'item-contexto' + (x.novo ? ' novo' : '') + (x.acao === 'apagado' ? ' apagado' : '');
+    const abre = document.createElement('button');
+    abre.className = 'abre';
+    abre.title = x.lote ? 'Abrir a pasta' : x.caminho;
+    const n = document.createElement('span');
+    n.className = 'nome';
+    n.textContent = x.nome;
+    const d = document.createElement('span');
+    d.className = 'bil';
+    const acao = x.lote ? '' : x.acao;
+    d.textContent = [x.onde, (acao ? acao + ' ' : '') + haQuanto(x.quando)].join(' · ');
+    abre.append(n, d);
+    const pedir = como => vscode.postMessage({ t: 'contextoAbrir', caminho: x.caminho, como });
+    abre.addEventListener('click', () => pedir(''));
+    el.appendChild(abre);
+    const extra = (como, titulo, icone) => {
+      const b = botao(como, titulo, icone);
+      b.addEventListener('click', () => pedir(como));
+      el.appendChild(b);
+    };
+    if (x.mudou) extra('mudou', 'Ver o que mudou', ICONE.mudou);
+    if (x.obsidian) extra('obsidian', 'Abrir no Obsidian', ICONE.obsidian);
+    if (!x.lote && x.acao !== 'apagado') extra('editar', 'Editar o texto', ICONE.renomear);
+    return el;
+  }
+
+  // ---------- Paradas e sementes na lateral ----------
+
+  function desenharParadas(paradas) {
+    if (!paradas.length && !caderno.length) return;
+    const cab = document.createElement('button');
+    cab.className = 'cab-paradas';
+    cab.setAttribute('aria-expanded', String(paradasAberta));
+    cab.title = 'Conversas sem pedido seu há ' + paradaDias + ' dias ou mais, e as que você colheu.\nClique numa delas para retomar.';
+    const seta = document.createElement('span');
+    seta.className = 'seta-pasta';
+    seta.setAttribute('aria-expanded', String(paradasAberta));
+    seta.innerHTML = ICONE.seta;
+    const nome = document.createElement('span');
+    nome.className = 'nome';
+    nome.textContent = 'Paradas';
+    const qtd = document.createElement('span');
+    qtd.className = 'qtd';
+    qtd.textContent = paradas.length;
+    // A colheita da semana fica a vista: e o que voce terminou.
+    const semana = document.createElement('span');
+    semana.className = 'semana';
+    semana.innerHTML = ICONE.colher;
+    semana.append(colhidasNaSemana() + ' na semana');
+    semana.title = 'Conversas colhidas desde segunda-feira';
+    cab.append(seta, nome, qtd, semana);
+    cab.addEventListener('click', () => {
+      paradasAberta = !paradasAberta;
+      desenharGuias();
+      desenharAvisos();
+    });
+    elGuias.appendChild(cab);
+    if (!paradasAberta) return;
+    const lista = document.createElement('div');
+    lista.className = 'lista-sessoes paradas';
+    paradas.sort((a, b) => b.d - a.d).forEach(({ g, s, d }) => lista.appendChild(
+      itemParado(d + ' d', rotuloSessao(s), g.nome, 'Retomar: volta para a barra', () => retomarParada(g, s))));
+    if (caderno.length) {
+      const t = document.createElement('div');
+      t.className = 'titulo-recentes';
+      t.textContent = 'Colhidas';
+      lista.appendChild(t);
+      // ponytail: mostra as 30 mais recentes; o caderno guarda 300.
+      caderno.slice().reverse().slice(0, 30).forEach(r => lista.appendChild(itemParado(
+        new Date(r.quando).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }),
+        r.nome, r.guia || nomeDe(r.pasta), 'Retomar: abre esta conversa de novo', () => retomarColhida(r))));
+    }
+    elGuias.appendChild(lista);
+  }
+
+  function itemParado(quando, nome, pasta, titulo, acao) {
+    const b = document.createElement('button');
+    b.className = 'item-sessao item-parado';
+    b.title = titulo;
+    const q = document.createElement('span');
+    q.className = 'quando';
+    q.textContent = quando;
+    const n = document.createElement('span');
+    n.className = 'nome';
+    n.textContent = nome;
+    const p = document.createElement('span');
+    p.className = 'pasta-rec';
+    p.textContent = pasta;
+    b.append(q, n, p);
+    b.addEventListener('click', ev => {
+      ev.stopPropagation();
+      acao();
+    });
+    return b;
+  }
+
+  function botaoSemente(g) {
+    const b = botao('semente', 'Anotar uma tarefa nesta pasta sem abrir conversa', ICONE.broto);
+    b.classList.add('botao-semente');
+    b.addEventListener('click', ev => {
+      ev.stopPropagation();
+      campoSemente = { guia: g.id, texto: '' };
+      g.aberta = true;
+      desenharGuias();
+      desenharAvisos();
+    });
+    return b;
+  }
+
+  // Campo da semente: Enter guarda, Esc desiste. O microfone do Canteiro
+  // tambem escreve aqui. Redesenhar a lateral recria o campo com o texto.
+  function campoDeSemente(g) {
+    const linha = document.createElement('div');
+    linha.className = 'campo-semente editando';
+    const campo = document.createElement('input');
+    campo.className = 'campo-nome';
+    campo.value = campoSemente.texto;
+    campo.placeholder = 'Anote a tarefa e aperte Enter';
+    campo.setAttribute('aria-label', 'Nova semente em ' + g.nome);
+    const mic = botao('ditar', 'Ditar a semente pelo microfone', ICONE.ditar);
+    mic.classList.add('mic-semente');
+    mic.classList.toggle('ligado', ditandoEm === 'campo');
+    mic.addEventListener('mousedown', ev => ev.preventDefault());   // nao tira o foco do campo
+    mic.addEventListener('click', ev => {
+      ev.stopPropagation();
+      vscode.postMessage({ t: 'ditarCampo' });
+      campo.focus();
+    });
+    const fechar = guardar => {
+      if (!campoSemente) return;
+      const texto = campo.value.trim();
+      campoSemente = null;
+      if (ditandoEm === 'campo') vscode.postMessage({ t: 'pararDitado' });
+      if (guardar && texto) vscode.postMessage({ t: 'semente', pasta: g.pasta, texto });
+      desenharGuias();
+      desenharAvisos();
+    };
+    campo.addEventListener('input', () => { if (campoSemente) campoSemente.texto = campo.value; });
+    campo.addEventListener('keydown', ev => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') { ev.preventDefault(); fechar(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); fechar(false); }
+    });
+    campo.addEventListener('blur', () => setTimeout(() => {
+      if (campo.isConnected && document.activeElement !== campo) fechar(true);
+    }, 150));
+    campo.addEventListener('mousedown', ev => ev.stopPropagation());
+    campo.addEventListener('click', ev => ev.stopPropagation());
+    linha.append(campo, mic);
+    requestAnimationFrame(() => {
+      if (!campo.isConnected) return;
+      campo.focus();
+      campo.setSelectionRange(campo.value.length, campo.value.length);
+    });
+    return linha;
+  }
+
+  function linhaSemente(g, x) {
+    const el = document.createElement('div');
+    el.className = 'item-semente';
+    el.title = x.texto + '\nAnotada em ' + new Date(x.quando).toLocaleDateString('pt-BR');
+    const ic = document.createElement('span');
+    ic.className = 'broto';
+    ic.innerHTML = ICONE.broto;
+    const t = document.createElement('span');
+    t.className = 'nome';
+    t.textContent = x.texto;
+    const plantarB = document.createElement('button');
+    plantarB.className = 'plantar';
+    plantarB.textContent = 'Plantar';
+    plantarB.title = 'Abre uma conversa nesta pasta com este texto como primeiro pedido';
+    plantarB.addEventListener('click', ev => {
+      ev.stopPropagation();
+      plantar(g, x);
+    });
+    const fora = botao('fora', 'Jogar fora esta semente', ICONE.fechar);
+    fora.addEventListener('click', ev => {
+      ev.stopPropagation();
+      confirmarNoBotao(fora, 'jogar?', () => vscode.postMessage({ t: 'semente', pasta: g.pasta, remover: x.id }));
+    });
+    el.append(ic, t, plantarB, fora);
+    return el;
   }
 
   function desenharVazio() {
@@ -1059,14 +2535,33 @@
     desenharGuias();
     const vazio = elPalco.querySelector('.vazio');
     if (vazio) vazio.remove();
+    // Palcos voltam para o palco antes de os grupos do empilhado sairem; senao
+    // saem junto com eles.
+    palcos.forEach(p => elPalco.appendChild(p));
+    elPalco.querySelectorAll('.grupo').forEach(el => el.remove());
     // Guia escondida segue rodando. Guia sem palco ainda (recem-restaurada)
-    // so desenha quando e ativada.
+    // so desenha quando aparece.
     guias.forEach(g => {
       const p = palcos.get(g.id);
-      if (g.id === guiaAtiva) desenharPalco(g);
+      if (estilo === 'empilhado' || g.id === guiaAtiva) desenharPalco(g);
       else if (p) p.hidden = true;
     });
-    if (!guiaDe(guiaAtiva)) elPalco.appendChild(desenharVazio());
+    // No empilhado a ordem na tela e a ordem das guias, dentro do canteiro.
+    if (estilo === 'empilhado') {
+      if (!grupos) guias.forEach(g => elPalco.appendChild(palcos.get(g.id)));
+      else grupos.forEach(gr => {
+        const el = document.createElement('div');
+        el.className = 'grupo' + (gr.aberto === false ? ' recolhido' : '');
+        const corpo = document.createElement('div');
+        corpo.className = 'grupo-corpo';
+        guiasDoGrupo(gr).forEach(g => corpo.appendChild(palcos.get(g.id)));
+        el.append(cabecalhoGrupo(gr), corpo);
+        elPalco.appendChild(el);
+      });
+      ajustarVisiveis();
+    }
+    const semNada = grupos ? !grupos.length : !guias.length;
+    if (semNada || (estilo !== 'empilhado' && !guiaDe(guiaAtiva))) elPalco.appendChild(desenharVazio());
     desenharAvisos();
   }
 
@@ -1077,6 +2572,10 @@
     guias = (Array.isArray(lista) ? lista : [])
       .filter(g => g && typeof g.id === 'string' && typeof g.pasta === 'string' && Arvore.valida(g.raiz));
     guias.forEach(g => Arvore.sessoes(g.raiz).forEach(s => restauradas.add(s.id)));
+    // Estado novo sem a guia (canteiro apagado): o painel dela sai da tela.
+    const vivas = new Set(guias.flatMap(g => Arvore.sessoes(g.raiz).map(s => s.id)));
+    [...terms.keys()].forEach(id => { if (!vivas.has(id)) destruirTerm(id); });
+    palcos.forEach((p, id) => { if (!guiaDe(id)) { p.remove(); palcos.delete(id); } });
     const g = guias.find(x => x.id === ativa) || guias[0] || null;
     guiaAtiva = g ? g.id : null;
     sessaoAtiva = g ? Arvore.primeira(g.raiz).id : null;
@@ -1089,14 +2588,27 @@
     switch (msg.t) {
       case 'estado': {
         if (Array.isArray(msg.modelos)) MODELOS = msg.modelos;
+        BUILD_WINDOWS = msg.buildWindows || 0;
         somLigado = msg.som !== false;
+        paradaDias = msg.paradaDias || 7;
         canteiroId = msg.canteiroId;
+        estilo = msg.estilo || 'guias';
+        grupos = Array.isArray(msg.canteiros) ? msg.canteiros : null;
+        document.body.dataset.estilo = estilo;
+        if (msg.larguraLateral && !alca.classList.contains('arrastando')) aplicarLargura(msg.larguraLateral);
         // Guardado para o VS Code devolver na hora de restaurar a aba.
         vscode.setState({ canteiroId });
         carregar(msg.guias, msg.guiaAtiva);
+        // Janela flutuante nao sobrevive ao reload: a sessao dela volta ao painel.
+        guias.forEach(g => Arvore.sessoes(g.raiz).forEach(s => {
+          if (s.flutuando && !(msg.pips || []).includes(s.id)) delete s.flutuando;
+        }));
         desenhar();
         break;
       }
+      case 'imagem':
+        if (Array.isArray(msg.imagens) && msg.imagens.length) janelaImagens(msg.imagens);
+        break;
       case 'estadoSessao': {
         reais.set(msg.id, { modelo: msg.modelo, nomeModelo: msg.nomeModelo, esforco: msg.esforco });
         const reg = terms.get(msg.id);
@@ -1117,16 +2629,56 @@
           s.transcrito = msg.transcrito || '';
           salvar();
         }
+        // O claude da semente subiu; o host ja tem o pedido para digitar.
+        if (s && msg.tipo === 'inicio' && s.pedido) {
+          delete s.pedido;
+          salvar();
+        }
+        // /clear: o claude leva o titulo da conversa velha para a nova. O
+        // painel volta ao nome da pasta e ignora esse titulo herdado.
+        if (s && msg.tipo === 'inicio' && msg.origem === 'clear' && s.nome) {
+          s.nomeAntigo = semSinal(s.nome);
+          s.nome = '';
+          salvar();
+          atualizarNome(s);
+        }
         if (msg.tipo !== 'inicio') receberEvento(msg.id, msg.tipo, msg.mensagem);
+        break;
+      }
+      case 'numeros': {
+        for (const g of guias) {
+          for (const s of Arvore.sessoes(g.raiz)) {
+            if (!msg.mapa[s.id]) continue;
+            s.num = msg.mapa[s.id];
+            document.querySelectorAll('.sessao[data-id="' + s.id + '"] .num, .item-sessao[data-id="' + s.id + '"] .num')
+              .forEach(el => { el.textContent = '#' + s.num; });
+          }
+        }
         break;
       }
       case 'focarSessao': {
         const g = guiaDaSessao(msg.id);
         if (!g) break;
+        // Recolhida no empilhado a sessao nem aparece: abre pasta e canteiro.
+        g.aberta = true;
+        const gr = grupoDe(g);
+        if (gr && gr.aberto === false) {
+          gr.aberto = true;
+          vscode.postMessage({ t: 'grupo', canteiro: gr.id, aberto: true });
+        }
         guiaAtiva = g.id;
         sessaoAtiva = msg.id;
         desenhar();
         requestAnimationFrame(() => focar(msg.id));
+        break;
+      }
+      case 'segurada': {
+        const reg = terms.get(msg.id);
+        if (!reg) break;
+        reg.segurada = true;
+        reg.term.write('\x1b[33m[Canteiro segurou esta sessão: ' + msg.motivo + ']\x1b[0m\r\n'
+          + '\x1b[33m[' + (msg.cheio ? 'clique aqui para escolher qual sessão parada fechar'
+            : 'clique aqui para abrir') + ']\x1b[0m\r\n');
         break;
       }
       case 'dados': {
@@ -1141,12 +2693,37 @@
         if (reg) reg.term.reset();
         break;
       }
+      // O servidor de sessoes caiu: sobe de novo retomando a conversa, igual
+      // ao que o reload fazia.
+      case 'caiu': {
+        const g = guiaDaSessao(msg.id);
+        const reg = terms.get(msg.id);
+        if (!g || !reg || !reg.aberto) break;
+        const s = Arvore.achar(g.raiz, msg.id).no;
+        reg.term.reset();
+        reg.term.write('\x1b[2m[servidor de sessões caiu — retomando a conversa]\x1b[0m\r\n');
+        pedirProcesso(s, reg, !!s.conversa);
+        break;
+      }
+      // Parada demais, o servidor fechou o claude: volta no clique, como a segurada.
+      case 'dormiu': {
+        const reg = terms.get(msg.id);
+        if (!reg) break;
+        reg.segurada = true;
+        reg.term.write('\r\n\x1b[2m[sessão dormiu: ' + msg.minutos + ' min parada, para não pesar a máquina]\x1b[0m\r\n'
+          + '\x1b[33m[clique aqui para retomar a conversa]\x1b[0m\r\n');
+        const g = guiaDaSessao(msg.id);
+        if (g) atualizarBilhete(Arvore.achar(g.raiz, msg.id).no);   // nao esta mais trabalhando
+        break;
+      }
       case 'saiu': {
         const reg = terms.get(msg.id);
         if (!reg) break;
         reg.vivo = false;
         reg.term.write('\r\n\x1b[2m[sessão encerrada — use o botão reiniciar]\x1b[0m\r\n');
         marcarEstado(msg.id);
+        const g = guiaDaSessao(msg.id);
+        if (g) atualizarBilhete(Arvore.achar(g.raiz, msg.id).no);
         break;
       }
       case 'pipFechou': {
@@ -1154,7 +2731,52 @@
         break;
       }
       case 'novaGuia':
-        novaGuia(msg.pasta);
+        novaGuia(msg.pasta, msg.canteiro);
+        break;
+      case 'focar':
+        focar(msg.id);
+        break;
+      case 'ditado':
+        ditandoEm = msg.id || null;
+        document.querySelectorAll('.acao[data-acao="ditar"]').forEach(b => {
+          const el = b.closest('.sessao');
+          b.classList.toggle('ligado', !!el && el.dataset.id === ditandoEm);
+        });
+        document.querySelectorAll('.mic-semente').forEach(b => b.classList.toggle('ligado', ditandoEm === 'campo'));
+        break;
+      // O ditado com o campo de semente aberto: a frase entra no campo.
+      case 'ditadoCampo': {
+        const campo = elGuias.querySelector('.campo-semente input');
+        if (!campo || !campoSemente) break;
+        campo.value = (campo.value ? campo.value.replace(/\s*$/, ' ') : '') + String(msg.texto || '').trim();
+        campoSemente.texto = campo.value;
+        break;
+      }
+      case 'resumo': {
+        resumos.set(msg.id, { pedido: msg.pedido, fala: msg.fala, pergunta: msg.pergunta });
+        const g = guiaDaSessao(msg.id);
+        const s = g && Arvore.achar(g.raiz, msg.id).no;
+        if (s) atualizarBilhete(s);
+        break;
+      }
+      case 'contexto':
+      case 'resumos':
+      case 'colheita': {
+        if (msg.t === 'contexto') contexto = msg;
+        else if (msg.t === 'resumos') Object.entries(msg.mapa || {}).forEach(([id, r]) => resumos.set(id, r));
+        else {
+          caderno = Array.isArray(msg.caderno) ? msg.caderno : [];
+          sementes = msg.sementes && typeof msg.sementes === 'object' ? msg.sementes : {};
+        }
+        // Anotando ou renomeando na lateral: redesenhar agora apagaria o campo.
+        if (estilo === 'lateral' && !elGuias.querySelector('.editando')) {
+          desenharGuias();
+          desenharAvisos();
+        }
+        break;
+      }
+      case 'colher':
+        (msg.ids || []).forEach(colherSessao);
         break;
     }
   });

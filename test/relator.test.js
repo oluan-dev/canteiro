@@ -42,9 +42,9 @@ test('evento guarda a conversa e o arquivo que o claude informou', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canteiro-teste-'));
   const payload = {
     hook_event_name: 'Stop',
-    session_id: 'a0000006-0000-4000-8000-000000000006',
+    session_id: 'a0000001-0000-4000-8000-000000000001',
     cwd: 'C:\\Users\\dev\\IA',
-    transcript_path: 'C:\\Users\\dev\\.claude\\projects\\C--Users-dev-IA\\a0000006-0000-4000-8000-000000000006.jsonl',
+    transcript_path: 'C:\\Users\\dev\\.claude\\projects\\C--Users-dev-IA\\a0000001-0000-4000-8000-000000000001.jsonl',
   };
   rodar(['evento', 'stop'], JSON.stringify(payload), { CANTEIRO_SESSAO: 'sabc4', CANTEIRO_ESTADO: dir });
   const e = JSON.parse(fs.readFileSync(path.join(dir, 'sabc4.evento.json'), 'utf8'));
@@ -57,8 +57,8 @@ test('evento de inicio registra a conversa com tipo proprio', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canteiro-teste-'));
   const payload = {
     hook_event_name: 'SessionStart', source: 'startup',
-    session_id: 'a0000007-0000-4000-8000-000000000007',
-    transcript_path: 'C:\\x\\a0000007-0000-4000-8000-000000000007.jsonl',
+    session_id: 'a0000002-0000-4000-8000-000000000002',
+    transcript_path: 'C:\\x\\a0000002-0000-4000-8000-000000000002.jsonl',
   };
   rodar(['evento', 'inicio'], JSON.stringify(payload), { CANTEIRO_SESSAO: 'sabc5', CANTEIRO_ESTADO: dir });
   const e = JSON.parse(fs.readFileSync(path.join(dir, 'sabc5.evento.json'), 'utf8'));

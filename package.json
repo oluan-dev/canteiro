@@ -2,7 +2,7 @@
   "name": "canteiro",
   "displayName": "Canteiro",
   "description": "Guias por pasta com sessões do Claude Code em painéis divisíveis.",
-  "version": "0.19.4",
+  "version": "0.43.0",
   "publisher": "oluan-dev",
   "repository": "github:oluan-dev/canteiro",
   "license": "MIT",
@@ -56,6 +56,12 @@
         "title": "Abrir pasta neste canteiro…",
         "category": "Canteiro",
         "icon": "$(folder-opened)"
+      },
+      {
+        "command": "canteiro.faxina",
+        "title": "Faxina de sexta",
+        "category": "Canteiro",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -128,6 +134,29 @@
           "default": true,
           "description": "Mostrar aviso do VS Code quando uma sessão que você não está olhando termina de responder ou espera você."
         },
+        "canteiro.maxSessoes": {
+          "type": "number",
+          "default": 20,
+          "minimum": 1,
+          "description": "Teto de sessões vivas, somando todas as janelas. Acima dele, e com mais de 3 sessões novas em 15 s, o painel fica segurado até você clicar nele (cada sessão é um claude de ~300 MB)."
+        },
+        "canteiro.ditadoPython": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Python do ditado (botão de microfone): no Windows, o do venv-tts da Nina (github.com/oluan-dev/nina); no Mac, sem mexer aqui, ~/.canteiro-ditado/bin/python."
+        },
+        "canteiro.ditadoMicrofone": {
+          "type": "string",
+          "default": "",
+          "description": "Nome do microfone para o ditado, como o ffmpeg lista. Vazio = o primeiro que não é fone Bluetooth."
+        },
+        "canteiro.dormirMinutos": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "description": "Sessão sem você digitar e sem o claude escrever nada por tanto tempo fecha o claude; a aba fica e retoma a conversa no clique. 0 = nunca."
+        },
         "canteiro.som": {
           "type": "boolean",
           "default": true,
@@ -135,14 +164,20 @@
         },
         "canteiro.shell": {
           "type": "string",
-          "default": "powershell.exe",
+          "default": "",
           "scope": "machine",
-          "description": "Shell de cada sessão."
+          "description": "Shell de cada sessão. Vazio = PowerShell no Windows, o shell de login (zsh) no Mac."
         },
         "canteiro.gaveta": {
           "type": "boolean",
           "default": true,
           "description": "Abrir a gaveta lateral do VS Code junto com a janela. Precisa de Python com pywebview e pillow."
+        },
+        "canteiro.paradaDias": {
+          "type": "number",
+          "default": 7,
+          "minimum": 1,
+          "description": "Conversa sem pedido seu e sem clique seu há tantos dias sai da barra lateral e vai para Paradas, no fim dela. Clicar nela em Paradas traz de volta."
         }
       }
     }

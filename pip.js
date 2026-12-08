@@ -45,8 +45,27 @@ function emitir(sessaoId, evento, dados) {
 function corpo(req) {
   return new Promise(resolve => {
     let texto = '';
+    req.setEncoding('utf8');   // acento partido entre dois pedacos
     req.on('data', p => { texto += p; if (texto.length > 1e6) req.destroy(); });
     req.on('end', () => resolve(texto));
+  });
+}
+
+const LIMITE_ANEXO = 25 * 1024 * 1024;
+
+// Bytes de um anexo; null se passou do limite (o resto e lido e jogado fora,
+// para a resposta de recusa chegar inteira na janela).
+function bytes(req) {
+  return new Promise((resolve, reject) => {
+    let pedacos = [];
+    let total = 0;
+    req.on('data', p => {
+      total += p.length;
+      if (total > LIMITE_ANEXO) pedacos = [];
+      else pedacos.push(p);
+    });
+    req.on('end', () => resolve(total > LIMITE_ANEXO ? null : Buffer.concat(pedacos)));
+    req.on('error', reject);
   });
 }
 
@@ -88,6 +107,7 @@ function servir(req, res) {
     if (!ouvintes.has(sid)) ouvintes.set(sid, new Set());
     ouvintes.get(sid).add(res);
     sse(res, 'dados', ganchos.buffer(sid) || '');
+    sse(res, 'ditado', !!ganchos.ditando(sid));
     const batida = setInterval(() => { try { res.write(': .\n\n'); } catch (_) { /* fechou */ } }, 20000);
     req.on('close', () => {
       clearInterval(batida);
@@ -102,6 +122,28 @@ function servir(req, res) {
       ganchos.entrada(sid, texto);
       res.writeHead(204).end();
     });
+    return;
+  }
+
+  if (rota === 'm' && req.method === 'POST') {  // microfone liga e desliga
+    ganchos.ditar(sid);
+    res.writeHead(204).end();
+    return;
+  }
+
+  if (rota === 'c' && req.method === 'POST') {  // caminhos escolhidos no Mac
+    corpo(req).then(texto => {
+      ganchos.caminhos(sid, JSON.parse(texto));
+      res.writeHead(204).end();
+    }).catch(() => res.writeHead(400).end());
+    return;
+  }
+
+  if (rota === 'a' && req.method === 'POST') {  // foto colada ou arquivo, em bytes
+    bytes(req).then(b => {
+      if (!b) return res.writeHead(413).end();
+      res.writeHead(ganchos.arquivo(sid, url.searchParams.get('n') || 'arquivo', b) ? 204 : 400).end();
+    }).catch(() => res.writeHead(500).end());
     return;
   }
 
@@ -136,14 +178,19 @@ async function abrir(sessaoId, novosGanchos) {
   const aberta = janelas.get(sessaoId);
   if (aberta && !aberta.killed) return;
   const url = `http://127.0.0.1:${porta}/p/${encodeURIComponent(sessaoId)}?k=${chave}`;
-  const script = path.join(ganchos.raiz, 'pip', 'pip.pyw');
   const saida = fs.openSync(LOG, 'a');
-  const proc = spawn('pythonw', [script, url], {
+  const mac = process.platform === 'darwin';
+  const script = path.join(ganchos.raiz, 'pip', ...(mac ? ['mac', 'canteiro-pip'] : ['pip.pyw']));
+  // O .vsix pode perder a permissao de executar.
+  if (mac) { try { fs.chmodSync(script, 0o755); } catch (_) { /* o spawn avisa */ } }
+  const [programa, args] = mac ? [script, [url, String(janelas.size * 28)]] : ['pythonw', [script, url]];
+  const proc = spawn(programa, args, {
     detached: true, windowsHide: true, stdio: ['ignore', saida, saida],
   });
   proc.on('error', erro => {
     janelas.delete(sessaoId);
     ganchos.falhou(erro);
+    ganchos.fechou(sessaoId);   // devolve a sessao ao painel
   });
   proc.on('exit', codigo => {
     janelas.delete(sessaoId);
@@ -173,4 +220,6 @@ function endereco() {
   return { porta, chave };
 }
 
-module.exports = { abrir, fechar, fecharTudo, emitir, garantirServidor, endereco };
+const abertas = () => [...janelas.keys()];
+
+module.exports = { abertas, abrir, fechar, fecharTudo, emitir, garantirServidor, endereco };

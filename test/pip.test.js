@@ -12,6 +12,10 @@ const ganchos = {
   nome: () => 'sessao de teste',
   buffer: () => 'ja estava na tela',
   entrada: (id, dados) => escrito.push([id, dados]),
+  ditar: id => escrito.push([id, 'mic']),
+  ditando: () => true,
+  caminhos: (id, l) => escrito.push([id, l]),
+  arquivo: (id, nome, b) => { escrito.push([id, nome, b.length]); return true; },
   tamanho: () => {},
   fechou: () => {},
   falhou: () => {},
@@ -63,6 +67,20 @@ test('a janela recebe o que ja tinha saido e depois o que sai ao vivo', async ()
   const segundo = new TextDecoder().decode((await leitor.read()).value);
   assert.ok(segundo.includes('linha nova'), segundo);
   await leitor.cancel();
+});
+
+test('microfone, anexo e foto chegam na extensao, so com a chave', async () => {
+  const post = (rota, body, k = chave) => fetch(`${base}/${rota}${rota.includes('?') ? '&' : '?'}k=${k}`, { method: 'POST', body });
+  assert.strictEqual((await post('m/s1', '', 'chute')).status, 403);
+  await post('m/s1');
+  assert.deepStrictEqual(escrito.at(-1), ['s1', 'mic']);
+  await post('c/s1', JSON.stringify(['/a/Relatório.pdf']));
+  assert.deepStrictEqual(escrito.at(-1), ['s1', ['/a/Relatório.pdf']]);
+  assert.strictEqual((await post('c/s1', 'nao e json')).status, 400);
+  // maior que 1 MB de proposito: foto de tela passa disso
+  await post('a/s1?n=' + encodeURIComponent('ação.png'), new Uint8Array(3e6));
+  assert.deepStrictEqual(escrito.at(-1), ['s1', 'ação.png', 3e6]);
+  assert.strictEqual((await post('a/s1?n=x', new Uint8Array(26 * 1024 * 1024))).status, 413);
 });
 
 after(() => Pip.fecharTudo());

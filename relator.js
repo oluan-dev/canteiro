@@ -17,7 +17,9 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { entrada += d; });
 process.stdin.on('end', () => {
   if (modo === 'status') {
-    gravar(id + '.status.json', lerStatus(entrada));
+    // O refresh roda a cada 2 s: so grava (e acorda a extensao) se mudou.
+    const st = lerStatus(entrada);
+    if (st && !igualAoGravado(st)) gravar(id + '.status.json', st);
     repassarStatus(entrada);
   } else if (modo === 'evento') {
     gravar(id + '.evento.json', lerEvento(tipo, entrada));
@@ -49,8 +51,17 @@ function lerEvento(qual, texto) {
     mensagem: d.message || '',
     conversa: d.session_id || '',
     transcrito: d.transcript_path || '',
+    // SessionStart diz de onde veio: 'clear' e conversa nova no mesmo painel
+    origem: d.source || '',
     quando: Date.now(),
   };
+}
+
+function igualAoGravado(st) {
+  try {
+    const v = JSON.parse(fs.readFileSync(path.join(dir, id + '.status.json'), 'utf8'));
+    return v.modelo === st.modelo && v.nomeModelo === st.nomeModelo && v.esforco === st.esforco;
+  } catch (_) { return false; }
 }
 
 function gravar(nome, dados) {

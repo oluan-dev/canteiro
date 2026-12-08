@@ -24,6 +24,8 @@
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, .7), 8px 0 22px rgba(31, 43, 66, .14);
   }
   #punho { opacity: .55; }
+  #trilho { cursor: ns-resize; }
+  button { cursor: pointer; }
   button {
     width: 24px; height: 24px; padding: 0; border-radius: 7px; cursor: pointer;
     display: grid; place-items: center;
@@ -34,6 +36,9 @@
   button.azul { border: 0; background: #1559b0; color: #fff; box-shadow: 0 4px 10px rgba(21, 89, 176, .32); }
   button.azul:hover { background: #124e9c; }
   button[aria-pressed="true"] { background: rgba(21, 89, 176, .16); border-color: rgba(21, 89, 176, .35); color: #0f4486; }
+  /* pino travado: laranja cheio, para nao confundir com o programa aberto (azul) */
+  #pino[aria-pressed="true"] { border: 0; background: #e8890c; color: #fff; box-shadow: 0 4px 10px rgba(232, 137, 12, .4); }
+  #pino[aria-pressed="true"]:hover { background: #cf7a0a; }
   .espaco { flex: 1; }
   svg { display: block; }
 </style>
@@ -46,11 +51,8 @@
       <circle cx="9" cy="6" r="1.1"/><circle cx="3" cy="10" r="1.1"/><circle cx="9" cy="10" r="1.1"/></g>
   </svg>
 
-  <button id="abrir" class="azul" aria-label="Abrir o VS Code na gaveta">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M17.5 2.2 9.8 9.6 5.6 6.4l-1.8.9v9.4l1.8.9 4.2-3.2 7.7 7.4 3.2-1.5V3.7l-3.2-1.5zm.6 4.6v10.4l-5.4-5.2 5.4-5.2z"/>
-    </svg>
-  </button>
+  <!-- um botao por programa, montado pelo python em alvos() -->
+  <div id="alvos" style="display:contents"></div>
 
   <div class="espaco"></div>
 
@@ -83,14 +85,57 @@
     document.querySelector('#recolher svg path').setAttribute('d', l === 'esquerda' ? 'M10 3l-5 5 5 5' : 'M6 3l5 5-5 5');
   }
 
+  // o python manda os programas da gaveta; icone = path de svg 24x24 (vazio = o do VS Code)
+  const VSCODE = 'M17.5 2.2 9.8 9.6 5.6 6.4l-1.8.9v9.4l1.8.9 4.2-3.2 7.7 7.4 3.2-1.5V3.7l-3.2-1.5zm.6 4.6v10.4l-5.4-5.2 5.4-5.2z';
+  function alvos(lista) {
+    const caixa = document.getElementById('alvos');
+    caixa.innerHTML = '';
+    lista.forEach((a, i) => {
+      const b = document.createElement('button');
+      b.className = 'azul';
+      b.title = a.nome;
+      b.setAttribute('aria-label', 'Abrir o ' + a.nome + ' na gaveta');
+      b.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path></path></svg>';
+      b.querySelector('path').setAttribute('d', a.icone || VSCODE);
+      b.dataset.i = i;
+      b.onclick = () => api().abrir(i);
+      caixa.appendChild(b);
+    });
+  }
+
+  // tela dividida: os dois programas lado a lado (o python manda os nomes, esquerda e direita)
+  const DIV = -2;
+  function divisao(nomes) {
+    const b = document.createElement('button');
+    b.className = 'azul';
+    b.title = 'Tela dividida: ' + nomes.join(' | ');
+    b.setAttribute('aria-label', 'Abrir ' + nomes.join(' e ') + ' lado a lado');
+    b.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
+      + '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 4v16"/></svg>';
+    b.dataset.i = DIV;
+    b.onclick = () => api().abrir(DIV);
+    document.getElementById('alvos').appendChild(b);
+  }
+
+  // o python diz o que esta na gaveta (-1 = fechada, -2 = tela dividida)
+  function ativo(i) {
+    document.querySelectorAll('#alvos button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.i === i ? 'true' : 'false'));
+    if (i === -1) document.getElementById('pino').setAttribute('aria-pressed', 'false');
+  }
+
   function api() { return window.pywebview && window.pywebview.api; }
 
-  document.getElementById('abrir').onclick = () => api().abrir();
+  // qualquer ponto do trilho fora dos botoes: arrasta para cima/baixo (o python segue o mouse e grava)
+  document.getElementById('trilho').addEventListener('mousedown', e => {
+    if (e.button === 0 && !e.target.closest('button')) { e.preventDefault(); api().arrastar(); }
+  });
+
   document.getElementById('recolher').onclick = () => api().recolher().then(() => {
     document.getElementById('pino').setAttribute('aria-pressed', 'false');
   });
-  document.getElementById('pino').onclick = (e) => api().prender().then(p => {
-    e.currentTarget.setAttribute('aria-pressed', p ? 'true' : 'false');
+  // dentro do then o evento ja acabou (currentTarget = null): pega o botao pelo id
+  document.getElementById('pino').onclick = () => api().prender().then(p => {
+    document.getElementById('pino').setAttribute('aria-pressed', p ? 'true' : 'false');
   });
 
   // sem menu de janela: Shift + clique direito fecha a gaveta de vez

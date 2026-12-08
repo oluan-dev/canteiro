@@ -2,3 +2,5 @@ node_modules/
 *.vsix
 __pycache__/
 .claude/
+.DS_Store
+pip/mac/canteiro-pip

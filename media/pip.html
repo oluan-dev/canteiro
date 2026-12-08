@@ -60,6 +60,12 @@
   button:hover { background: rgba(127, 140, 160, .22); color: var(--texto); }
   button:focus-visible { outline: 2px solid var(--azul); outline-offset: -1px; }
   button[aria-pressed="true"] { background: var(--azul); color: #fff; }
+  #ditar[aria-pressed="true"] { background: #c8372d; }
+  #aviso {
+    position: fixed; left: 10px; right: 10px; bottom: 12px; padding: 8px 10px;
+    border-radius: 8px; background: #7a231c; color: #fff; font-size: 12px;
+  }
+  body.soltando #term { box-shadow: inset 0 0 0 2px var(--azul); }
   #term {
     flex: 1 1 auto; min-height: 0; padding: 4px 0 0 6px;
     background: var(--fundo-term); user-select: text;
@@ -70,6 +76,8 @@
     position: fixed; right: 0; bottom: 0; width: 16px; height: 16px;
     cursor: nwse-resize; color: var(--dim);
   }
+  html.mac #estado:not(.morta) { color: #73c991; }
+  html.mac { background: transparent; --vidro: rgba(20, 24, 31, .6); --fundo-term: rgba(12, 16, 22, .72); }
   svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5;
         stroke-linecap: round; stroke-linejoin: round; }
 </style>
@@ -84,6 +92,13 @@
     <span id="nome">__NOME__</span>
     <span id="estado">RODANDO</span>
     <span class="espaco"></span>
+    <button id="ditar" title="Ditar pelo microfone" aria-label="Ditar pelo microfone" aria-pressed="false">
+      <svg width="13" height="13" viewBox="0 0 16 16"><rect x="6" y="1.5" width="4" height="8" rx="2"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0"/><path d="M8 12v2.5"/></svg>
+    </button>
+    <button id="anexar" title="Anexar documentos" aria-label="Anexar documentos">
+      <svg width="13" height="13" viewBox="0 0 16 16"><path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2l5-5a2 2 0 0 1 2.8 2.8l-5 5a1 1 0 0 1-1.4-1.4L10 4.9"/></svg>
+    </button>
+    <input id="arquivos" type="file" multiple hidden>
     <button id="topo" aria-label="Manter sempre visível" aria-pressed="true">
       <svg width="12" height="12" viewBox="0 0 16 16"><path d="M10 2l4 4-2.2.9-1.4 4.2-3.5-3.5-3.4 4.5 4.5-3.4L4.5 5.3l4.2-1.4z"/></svg>
     </button>
@@ -92,6 +107,7 @@
     </button>
   </div>
   <div id="term"></div>
+  <div id="aviso" role="alert" hidden></div>
   <svg id="alca" viewBox="0 0 14 14" aria-hidden="true"><path d="M12 5L5 12"/><path d="M12 9.5L9.5 12"/></svg>
 
 <script src="/r/xterm.js?k=__CHAVE__"></script>
@@ -107,7 +123,7 @@
   const cor = n => estilo.getPropertyValue(n).trim();
   const term = new Terminal({
     fontSize: 12,
-    fontFamily: 'Consolas, "Cascadia Mono", monospace',
+    fontFamily: 'Consolas, "Cascadia Mono", Menlo, monospace',
     allowTransparency: true,
     cursorBlink: true,
     scrollback: 4000,
@@ -117,6 +133,7 @@
       cursor: cor('--term-letra'),
     },
   });
+  window.canteiroTerm = term;   // a janela do Mac copia e cola por aqui
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.open(document.getElementById('term'));
@@ -133,6 +150,15 @@
 
   // o que voce digita volta para o processo que mora na extensao
   term.onData(d => fetch('/e/' + SESSAO + q, { method: 'POST', body: d }));
+  // Shift+Enter quebra linha (ESC+CR); o keypress de tras tambem e barrado.
+  let barrou = false;
+  term.attachCustomKeyEventHandler(ev => {
+    if (ev.type === 'keypress') return !barrou;
+    if (ev.type !== 'keydown') return true;
+    barrou = ev.key === 'Enter' && ev.shiftKey && !ev.ctrlKey && !ev.altKey;
+    if (barrou) fetch('/e/' + SESSAO + q, { method: 'POST', body: '\x1b\r' });
+    return !barrou;
+  });
 
   const estado = document.getElementById('estado');
   const fonte = new EventSource('/f/' + SESSAO + q);
@@ -166,9 +192,70 @@
     if (api()) api().esticar();
   });
 
+  const elAviso = document.getElementById('aviso');
+  let tempoAviso = 0;
+  function aviso(texto) {
+    elAviso.textContent = texto;
+    elAviso.hidden = false;
+    clearTimeout(tempoAviso);
+    tempoAviso = setTimeout(() => { elAviso.hidden = true; }, 7000);
+  }
+  fonte.addEventListener('aviso', ev => aviso(JSON.parse(ev.data)));
+
+  // microfone: quem ouve e a extensao; o texto cai no prompt desta sessao
+  const ditar = document.getElementById('ditar');
+  fonte.addEventListener('ditado', ev => ditar.setAttribute('aria-pressed', ev.data === 'true' ? 'true' : 'false'));
+  ditar.onclick = () => {
+    fetch('/m/' + SESSAO + q, { method: 'POST' }).catch(() => aviso('Sem ligação com o VS Code.'));
+    term.focus();
+  };
+
+  // anexar: a extensao grava os bytes e cola o caminho no prompt
+  async function mandar(nome, conteudo) {
+    try {
+      if ((conteudo.size || conteudo.length) > 25 * 1024 * 1024) return aviso(nome + ' passa de 25 MB. Use o botão de anexar.');
+      const r = await fetch('/a/' + SESSAO + q + '&n=' + encodeURIComponent(nome), { method: 'POST', body: conteudo });
+      if (!r.ok) aviso('Não consegui anexar ' + nome + '.');
+    } catch (_) { aviso('Não consegui anexar ' + nome + '.'); }
+    term.focus();
+  }
+  async function mandarTodos(lista) { for (const a of lista) await mandar(a.name || 'foto.png', a); }
+  window.canteiroFoto = b64 => mandar('foto.png', Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
+
+  const arquivos = document.getElementById('arquivos');
+  arquivos.onchange = () => { const l = [...arquivos.files]; arquivos.value = ''; mandarTodos(l); };
+  document.getElementById('anexar').onclick = async () => {
+    if (!api() || !api().anexar) return arquivos.click();   // Windows
+    const lista = await api().anexar();
+    if (lista && lista.length) {
+      try {
+        const r = await fetch('/c/' + SESSAO + q, { method: 'POST', body: JSON.stringify(lista) });
+        if (!r.ok) throw new Error();
+      } catch (_) { aviso('Não consegui anexar.'); }
+    }
+    term.focus();
+  };
+
+  // colar foto (no Mac o Cmd+V passa antes pela janela) e soltar arquivo
+  addEventListener('paste', ev => {
+    const d = ev.clipboardData;
+    if (!d || !d.files.length || d.getData('text/plain')) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    mandarTodos([...d.files]);
+  }, true);
+  addEventListener('dragover', ev => { ev.preventDefault(); document.body.classList.add('soltando'); });
+  addEventListener('dragleave', () => document.body.classList.remove('soltando'));
+  addEventListener('drop', ev => {
+    ev.preventDefault();
+    document.body.classList.remove('soltando');
+    mandarTodos([...ev.dataTransfer.files]);
+  });
+
   document.getElementById('topo').onclick = e => {
     if (!api()) return;
-    api().topo().then(ligado => e.currentTarget.setAttribute('aria-pressed', ligado ? 'true' : 'false'));
+    const b = e.currentTarget;   // some depois do await
+    api().topo().then(ligado => b.setAttribute('aria-pressed', ligado ? 'true' : 'false'));
   };
   document.getElementById('fechar').onclick = () => api() && api().sair();
 
