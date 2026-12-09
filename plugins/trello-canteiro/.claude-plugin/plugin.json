@@ -1,0 +1,10 @@
+{
+  "name": "trello-canteiro",
+  "version": "0.1.0",
+  "description": "Faixa do Trello acima do prompt: escolhe quadro, lista e cartão, mostra tempo e arquivos da tarefa ligada, anota e encerra.",
+  "types": "./types/index.d.ts",
+  "license": "MIT",
+  "author": {
+    "name": "Luan"
+  }
+}

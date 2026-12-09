@@ -454,3 +454,27 @@ O `.vscodeignore` deixa de fora `node_modules/`, `test/` e arquivos `.vsix`; as 
 ## Licença
 
 [MIT](LICENSE) © 2026 oluan-dev
+
+## Trello dentro do Claude Code (complemento `trello-canteiro`)
+
+Faixa acima do prompt de cada sessão do Claude Code para escolher **Quadro › Lista › Cartão** do Trello. A partir do **Ligar**, a sessão registra no cartão o tempo trabalhado, os arquivos mexidos, notas de progresso e a foto de quem está trabalhando; cartão de outro quadro ganha um gêmeo no quadro de Tarefas; `/trello relatorio` monta o acompanhamento e as horas do dia, por tarefa e por pessoa.
+
+Instalar, em qualquer pasta, dentro do Claude Code:
+
+```
+/plugin install trello-canteiro --marketplace oluan-dev/canteiro
+```
+
+Reabra o Claude Code: na primeira vez a faixa mostra o passo a passo completo (token do Trello, escolher tarefa, nota, encerrar, relatório); `/trello ajuda` repete. Detalhes em [plugins/trello-canteiro/README.md](plugins/trello-canteiro/README.md).
+
+## Linha de status do Claude Code (`claude/statusline.py`)
+
+Mostra, embaixo do prompt, o uso de 5 h, o da semana e **quanto a sessão atual pesa no % semanal** (quatro casas, nunca abaixo de 0,0001%), calculado pelas transcrições da máquina. Para usar:
+
+```
+cp claude/statusline.py claude/statusline.sh ~/.claude/
+chmod +x ~/.claude/statusline.sh
+```
+
+e em `~/.claude/settings.json`: `"statusLine": { "type": "command", "command": "~/.claude/statusline.sh" }`.
+
