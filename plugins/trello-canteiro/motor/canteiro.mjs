@@ -43,7 +43,7 @@ const fmtTempo = (s) => { s = Math.round(s); const h = Math.floor(s / 3600), m =
 const fmtHora = (t = agora()) => new Date(t).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 function contarAtividade(e) { const t = agora(); if (e.ultimoEvento) e.segundos += Math.min((t - e.ultimoEvento) / 1000, LIMITE_OCIOSO); e.ultimoEvento = t; }
 const segundosAgora = (e) => e.segundos + (e.ultimoEvento ? Math.min((agora() - e.ultimoEvento) / 1000, LIMITE_OCIOSO) : 0);
-const totalTarefa = (e) => (e.totalRodape != null ? e.totalRodape + Math.max(0, segundosAgora(e) - (e.somadoNoRodape ?? 0)) : segundosAgora(e));
+const totalTarefa = (e) => Math.max(segundosAgora(e), e.totalRodape != null ? e.totalRodape + Math.max(0, segundosAgora(e) - (e.somadoNoRodape ?? 0)) : 0);
 const resumoEstado = (e) => ({ ligado: true, cartao: e.cardName, url: e.cardUrl, quadro: e.boardName, lista: e.listName ?? null, origem: e.origemUrl ?? null, inicio: e.inicio, segundos: Math.round(segundosAgora(e)), segundosBase: Math.round(e.segundos), ultimoEvento: e.ultimoEvento ?? null, totalTarefa: Math.round(totalTarefa(e)), limiteOcioso: LIMITE_OCIOSO, agora: agora(), arquivos: Object.keys(e.arquivos).length, pendentes: e.pendentes.length, notas: e.notas ?? 0, sessao: SESSAO_CURTA });
 
 // ---------- comandos que não precisam do Trello ----------
@@ -54,7 +54,7 @@ if (cmd === "configurar") {
   writeFileSync(join(pastaCfg, "config.json"), JSON.stringify({ apiKey: chave, token }, null, 2), { mode: 0o600 });
   sair({ ok: true, texto: "Token gravado. Conferindo..." });
 }
-if (cmd === "status") { const e = lerEstado(); sair(e ? { ...resumoEstado(e), texto: `Cartão: ${e.cardName}\n${e.cardUrl}\nQuadro: ${e.boardName}\nInício: ${fmtHora(e.inicio)} · tempo trabalhado: ${fmtTempo(segundosAgora(e))} · na tarefa (todas as sessões): ${fmtTempo(totalTarefa(e))}\nArquivos mexidos: ${Object.keys(e.arquivos).length} (${e.pendentes.length} ainda não registrados)` } : { ligado: false, texto: "Nenhuma tarefa ligada nesta sessão." }); }
+if (cmd === "status") { const e = lerEstado(); if (e && e.totalRodape == null) { try { const { GET: ler } = await import("./_api.mjs"); e.totalRodape = lerTotalRodape((await ler(`/cards/${e.cardId}`, { fields: "desc" })).desc); gravarEstado(e); } catch { /* sem token ou sem rede: mostra só esta sessão */ } } sair(e ? { ...resumoEstado(e), texto: `Cartão: ${e.cardName}\n${e.cardUrl}\nQuadro: ${e.boardName}\nInício: ${fmtHora(e.inicio)} · tempo trabalhado: ${fmtTempo(segundosAgora(e))} · na tarefa (todas as sessões): ${fmtTempo(totalTarefa(e))}\nArquivos mexidos: ${Object.keys(e.arquivos).length} (${e.pendentes.length} ainda não registrados)` } : { ligado: false, texto: "Nenhuma tarefa ligada nesta sessão." }); }
 if (cmd.startsWith("hook-") && !lerEstado()) process.exit(0);
 if (cmd === "hook-atividade") { const e = lerEstado(); contarAtividade(e); gravarEstado(e); process.exit(0); }
 if (cmd === "hook-arquivo") {
@@ -89,13 +89,17 @@ async function etiquetaSessao(idBoard) {
   const ls = await GET(`/boards/${idBoard}/labels`, { fields: "name", limit: 200 });
   return ls.find((l) => l.name === ETIQ_SESSAO) ?? (await POST("/labels", { name: ETIQ_SESSAO, color: "green", idBoard }));
 }
+function lerTotalRodape(desc) {
+  const i = (desc ?? "").indexOf(MARCA); if (i < 0) return 0;
+  const m = desc.slice(i).match(/tempo trabalhado: (?:(\d+)h )?(\d+)m/);
+  return m ? Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 : 0;
+}
 async function atualizarRodape(e, encerrando = false) {
   const card = await GET(`/cards/${e.cardId}`, { fields: "desc" });
   const i = card.desc.indexOf(MARCA);
   const antes = i >= 0 ? card.desc.slice(0, i) : card.desc;
-  const m = i >= 0 ? card.desc.slice(i).match(/tempo trabalhado: (?:(\d+)h )?(\d+)m/) : null;
   // o rodapé soma o tempo de TODAS as sessões (de todo mundo): lê o total atual e acrescenta o que esta sessão ainda não somou
-  const totalAntes = m ? (Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60) : 0;
+  const totalAntes = lerTotalRodape(card.desc);
   const novoDesta = segundosAgora(e) - (e.somadoNoRodape ?? 0);
   const total = totalAntes + Math.max(0, novoDesta);
   e.somadoNoRodape = segundosAgora(e); e.totalRodape = total;
@@ -248,7 +252,8 @@ if (cmd === "escolher") {
   try { eu = await GET("/members/me", { fields: "id,username,fullName" }); const atuais = await GET(`/cards/${alvo.id}/idMembers`); if (!(Array.isArray(atuais) ? atuais : []).includes(eu.id)) { await POST(`/cards/${alvo.id}/idMembers`, { value: eu.id }); membroAdicionado = eu.id; } } catch {}
   let listName = lista.name, movido = "";
   if (LISTAS_DE_PARTIDA.test(lista.name)) { const ls = await GET(`/boards/${alvo.idBoard}/lists`, { fields: "name" }); const dest = ls.find((l) => LISTA_ANDAMENTO.test(l.name)); if (dest) { await PUT(`/cards/${alvo.id}`, { idList: dest.id }); movido = ` (movido de "${lista.name}" para "${dest.name}")`; listName = dest.name; } }
-  const e = { cardId: alvo.id, cardName: alvo.name, cardUrl: alvo.url, boardName: board.name, listName, origemUrl: origem ?? null, inicio: agora(), ultimoEvento: agora(), segundos: 0, arquivos: {}, pendentes: [], notas: 0, ultimoComentario: agora(), membroAdicionado, membroId: eu?.id ?? null, somadoNoRodape: 0 };
+  const totalRodape = lerTotalRodape(alvo.desc ?? (await GET(`/cards/${alvo.id}`, { fields: "desc" })).desc);
+  const e = { totalRodape, cardId: alvo.id, cardName: alvo.name, cardUrl: alvo.url, boardName: board.name, listName, origemUrl: origem ?? null, inicio: agora(), ultimoEvento: agora(), segundos: 0, arquivos: {}, pendentes: [], notas: 0, ultimoComentario: agora(), membroAdicionado, membroId: eu?.id ?? null, somadoNoRodape: 0 };
   gravarEstado(e);
   await comentar(e, `🟢 **Sessão iniciada no canteiro (Claude Code)** ${marcaSessao()} — ${fmtHora()} · ${eu ? `${eu.fullName} (@${eu.username}) · ` : ""}projeto \`${basename(RAIZ)}\`${movido}${origem ? `\n🔗 Gêmeo de ${origem}` : ""}`);
   sair({ ok: true, cartao: alvo.name, url: alvo.url, movido: Boolean(movido), gemeo: Boolean(origem), gemeoCriado: criado, texto: `Ligado ao cartão: ${alvo.name}\n${alvo.url}${movido}${origem ? `\n(gêmeo em ${board.name} de ${origem})` : ""}` });
@@ -256,7 +261,7 @@ if (cmd === "escolher") {
 
 const e = lerEstado();
 if (!e) falhar('Nenhuma tarefa ligada nesta sessão. Use "listar" e depois "escolher <cartão>".');
-contarAtividade(e);
+// (nota, atualização e encerramento NÃO marcam atividade: só o prompt conta — regra do Luan, 10/12/2026)
 
 if (cmd === "nota") {
   const texto = args.join(" ").trim(); if (!texto) falhar("Informe o texto da nota.");

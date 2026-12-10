@@ -7,6 +7,12 @@ export type Ligado = {
   segundos: number
   arquivos: number
   notas: number
+  base: number
+  ultimoEvento: number
+  inicio: number
+  totalTarefa: number
+  totalBase: number
+  limiteOcioso: number
 }
 export type Cartao = { id: string; nome: string; url: string }
 export type Lista = { id: string; nome: string; cartoes: Cartao[] }

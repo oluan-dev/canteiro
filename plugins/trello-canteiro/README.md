@@ -4,13 +4,13 @@ Faixa acima do prompt do Claude Code: você escolhe quadro, lista e cartão do T
 
 ## Passo a passo para quem está começando
 
-**O que você precisa:** Claude Code (terminal ou extensão do VS Code), `node` no PATH (versão 18 ou mais nova) e uma conta no Trello com acesso à área de trabalho da equipe (no Grupo Rangel, peça o convite ao Luan).
+**O que você precisa:** Claude Code (terminal ou extensão do VS Code), `node` no PATH (versão 18 ou mais nova) e uma conta no Trello com acesso à área de trabalho Grupo Rangel (peça o convite ao Luan).
 
 1. **Instalar o complemento** (uma vez por máquina). Abra o Claude Code em qualquer pasta e digite, no prompt:
    ```
    /plugin install trello-canteiro --marketplace oluan-dev/canteiro
    ```
-   Se preferir pelo terminal: `claude plugin install trello-canteiro --marketplace oluan-dev/canteiro`. (No Grupo Rangel o mesmo complemento também está em `Grupo-Rangel/rangel-os-novo`; instale de um só lugar.)
+   Se preferir pelo terminal: `claude plugin install trello-canteiro --marketplace oluan-dev/canteiro`.
 2. **Reabrir o Claude Code.** Na primeira vez a faixa acima do prompt mostra este passo a passo. Aperte **Entendi** quando quiser; `/trello ajuda` mostra de novo.
 3. **Gravar o seu token do Trello** (uma vez por máquina). A faixa mostra um link do Trello: abra, clique em **Permitir**, copie o token (uma sequência longa de letras e números) e digite:
    ```
@@ -18,7 +18,7 @@ Faixa acima do prompt do Claude Code: você escolhe quadro, lista e cartão do T
    ```
    O token fica só na sua máquina, em `~/.trello-cli/default/config.json`.
 4. **Escolher a tarefa.** Aperte "Trello: escolher tarefa" acima do prompt ou digite `/trello`. Escolha **Quadro**, **Lista** e **Cartão** e aperte **Ligar**. Atalho: `/trello <parte do nome do cartão>`.
-5. **Trabalhar.** A faixa fica verde com a tarefa, o relógio (tempo nesta sessão e tempo total na tarefa, somando todas as sessões e pessoas) e os arquivos. Cada arquivo editado entra no checklist do cartão; ao fim de cada resposta com arquivo mexido sai um comentário de atualização; sua foto aparece no cartão enquanto a sessão está aberta.
+5. **Trabalhar.** A faixa fica verde com a tarefa, o tempo e os arquivos. Cada arquivo editado entra no checklist do cartão; ao fim de cada resposta com arquivo mexido sai um comentário de atualização; sua foto aparece no cartão enquanto a sessão está aberta.
 6. **Anotar.** Aperte **Nota** na faixa (ou `/trello nota <texto>`) ao concluir um passo. O Claude também registra notas sozinho pela ferramenta `trello_nota`.
 7. **Trocar ou encerrar.** Botões **Trocar** e **Encerrar** na faixa, ou `/trello encerrar [texto]`. Fechar o Claude Code também encerra, com o resumo de tempo e arquivos no cartão.
 8. **Relatório do dia.** `/trello relatorio` (ou `ontem`, `DD/MM`): horas por tarefa e por pessoa, sessões, o que foi feito e arquivos. `--trello` posta no cartão "📊 Relatórios diários do canteiro". Fica salvo em `~/.trello-cli/canteiro/relatorios/`.

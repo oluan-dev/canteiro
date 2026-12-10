@@ -300,12 +300,13 @@ export const register: Register = on => {
       const linha1 = `Trello: ${corta(l.cartao, Math.max(20, largura - 10))}`
       const lt = tiquetaque(l)
       const desde = new Date(l.inicio).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
-      const linhaTempo = `Tempo: ${tempo(lt.segundos)} nesta sessão (desde ${desde}) · ${tempo(lt.totalTarefa)} na tarefa, todas as sessões${parado(l) ? ' · PARADO: 20 min sem prompt' : ''}`
+      const linhaTempo = `Tempo: ${tempo(lt.segundos)} nesta sessão (desde ${desde}) · ${tempo(lt.totalTarefa)} na tarefa, todas as sessões`
       const linha2 = `${l.lista ? corta(l.lista, 24) + ' · ' : ''}${l.arquivos} arquivos · ${l.notas} notas${l.origem ? ' · gêmeo' : ''}`
       return (
         <Box flexDirection="column" borderStyle="round" borderColor="green" paddingX={1}>
           <Text color="green">{linha1}</Text>
           <Text color={parado(l) ? 'yellow' : 'cyan'}>{corta(linhaTempo, largura)}</Text>
+          {parado(l) && <Text color="yellow">PARADO: 20 min sem prompt. O relógio volta no próximo prompt.</Text>}
           <Text dimColor>{linha2}</Text>
           <Box gap={1}>
             <Button key="nota" label="Nota" onPress={() => { void update($, notaAberta, v => !v) }} />
