@@ -8,7 +8,8 @@
 //   quadros | listar [--quadro <id|nome>] | escolher <id|url|nome> | status | nota <texto>
 //   encerrar [texto] | configurar <token> | quem | relatorio [hoje|ontem|AAAA-MM-DD] [--quadro <nome>] [--trello]
 //   hook-arquivo | hook-atividade | hook-batida | hook-fim   (JSON no stdin)     [--json em todos]
-import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync, readdirSync, renameSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join, relative, basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +25,7 @@ const QUADRO_TAREFAS = cfg.quadroTarefas || "Rangel OS · Tarefas";
 const LISTA_ANDAMENTO = /em andamento/i, LISTAS_DE_PARTIDA = /entrada|a fazer/i;
 const ETIQ_SESSAO = "🟢 Em sessão", CHECKLIST_ARQ = "📁 Arquivos mexidos (canteiro)", MARCA = "⏱ **Canteiro (Claude Code)**", GEMEO = "🔗 Gêmeo de:";
 const LIMITE_OCIOSO = 20 * 60, // só o prompt do usuário marca atividade: 20 min sem prompt, o relógio para
+      LIMITE_ENCERRA = 4 * 60 * 60, // 4 h sem prompt: a sessão encerra sozinha (Luan, 10/12/2026), mesmo que o Claude Code siga aberto
       MAX_ITENS_CHECKLIST = 60;
 
 const sair = (obj, codigo = 0) => { console.log(JSON_OUT ? JSON.stringify(obj) : (obj.texto ?? JSON.stringify(obj))); process.exit(codigo); };
@@ -32,7 +34,7 @@ const lerStdin = () => { try { const t = readFileSync(0, "utf8"); return t ? JSO
 let DADOS_HOOK = cmd?.startsWith("hook-") ? lerStdin() : {};
 const SESSAO = process.env.CLAUDE_CODE_SESSION_ID || DADOS_HOOK.session_id || "";
 const SESSAO_CURTA = SESSAO ? SESSAO.slice(0, 8) : "local";
-const ESTADO = join(PASTA, `${SESSAO || "sem-sessao-" + basename(RAIZ)}.json`);
+const ESTADO = process.env.TRELLO_CANTEIRO_ESTADO || join(PASTA, `${SESSAO || "sem-sessao-" + basename(RAIZ)}.json`);
 if (!cmd) { console.log(readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1, 10).join("\n")); process.exit(0); }
 
 // ---------- estado da sessão ----------
@@ -44,7 +46,7 @@ const fmtHora = (t = agora()) => new Date(t).toLocaleString("pt-BR", { timeZone:
 function contarAtividade(e) { const t = agora(); if (e.ultimoEvento) e.segundos += Math.min((t - e.ultimoEvento) / 1000, LIMITE_OCIOSO); e.ultimoEvento = t; }
 const segundosAgora = (e) => e.segundos + (e.ultimoEvento ? Math.min((agora() - e.ultimoEvento) / 1000, LIMITE_OCIOSO) : 0);
 const totalTarefa = (e) => Math.max(segundosAgora(e), e.totalRodape != null ? e.totalRodape + Math.max(0, segundosAgora(e) - (e.somadoNoRodape ?? 0)) : 0);
-const resumoEstado = (e) => ({ ligado: true, cartao: e.cardName, url: e.cardUrl, quadro: e.boardName, lista: e.listName ?? null, origem: e.origemUrl ?? null, inicio: e.inicio, segundos: Math.round(segundosAgora(e)), segundosBase: Math.round(e.segundos), ultimoEvento: e.ultimoEvento ?? null, totalTarefa: Math.round(totalTarefa(e)), limiteOcioso: LIMITE_OCIOSO, agora: agora(), arquivos: Object.keys(e.arquivos).length, pendentes: e.pendentes.length, notas: e.notas ?? 0, sessao: SESSAO_CURTA });
+const resumoEstado = (e) => ({ ligado: true, cartao: e.cardName, url: e.cardUrl, quadro: e.boardName, lista: e.listName ?? null, origem: e.origemUrl ?? null, inicio: e.inicio, segundos: Math.round(segundosAgora(e)), segundosBase: Math.round(e.segundos), ultimoEvento: e.ultimoEvento ?? null, totalTarefa: Math.round(totalTarefa(e)), limiteOcioso: LIMITE_OCIOSO, limiteEncerra: LIMITE_ENCERRA, agora: agora(), arquivos: Object.keys(e.arquivos).length, pendentes: e.pendentes.length, notas: e.notas ?? 0, sessao: SESSAO_CURTA });
 
 // ---------- comandos que não precisam do Trello ----------
 if (cmd === "configurar") {
@@ -54,7 +56,37 @@ if (cmd === "configurar") {
   writeFileSync(join(pastaCfg, "config.json"), JSON.stringify({ apiKey: chave, token }, null, 2), { mode: 0o600 });
   sair({ ok: true, texto: "Token gravado. Conferindo..." });
 }
-if (cmd === "status") { const e = lerEstado(); if (e && e.totalRodape == null) { try { const { GET: ler } = await import("./_api.mjs"); e.totalRodape = lerTotalRodape((await ler(`/cards/${e.cardId}`, { fields: "desc" })).desc); gravarEstado(e); } catch { /* sem token ou sem rede: mostra só esta sessão */ } } sair(e ? { ...resumoEstado(e), texto: `Cartão: ${e.cardName}\n${e.cardUrl}\nQuadro: ${e.boardName}\nInício: ${fmtHora(e.inicio)} · tempo trabalhado: ${fmtTempo(segundosAgora(e))} · na tarefa (todas as sessões): ${fmtTempo(totalTarefa(e))}\nArquivos mexidos: ${Object.keys(e.arquivos).length} (${e.pendentes.length} ainda não registrados)` } : { ligado: false, texto: "Nenhuma tarefa ligada nesta sessão." }); }
+// Sessão parada há LIMITE_ENCERRA (Claude Code fechado sem o evento de fim, ou aberto e esquecido): encerra sozinha.
+// Cada arquivo é reivindicado por rename antes, para duas sessões nunca encerrarem a mesma; o encerramento
+// roda o próprio motor (hook-fim) com o estado reivindicado, então posta o mesmo comentário de sempre.
+const ociosaDemais = (e) => !!e?.ultimoEvento && agora() - e.ultimoEvento >= LIMITE_ENCERRA * 1000;
+async function encerrarSozinha(arquivo, e) {
+  const reivindicado = arquivo + ".encerrando";
+  try { renameSync(arquivo, reivindicado); } catch { return false; }
+  const nome = basename(arquivo, ".json"), sessao = nome.startsWith("sem-sessao-") ? "" : nome;
+  const motivo = `encerrada sozinha: ${fmtTempo(LIMITE_ENCERRA)} sem prompt (último prompt ${fmtHora(e.ultimoEvento)})`;
+  const codigo = await new Promise((res) => {
+    const p = spawn(process.execPath, [fileURLToPath(import.meta.url), "hook-fim", motivo, "--json"], { env: { ...process.env, CLAUDE_CODE_SESSION_ID: sessao, TRELLO_CANTEIRO_ESTADO: reivindicado }, stdio: ["ignore", "ignore", "ignore"] });
+    p.on("error", () => res(1)); p.on("exit", (c) => res(c ?? 1));
+  });
+  if (existsSync(reivindicado)) { try { renameSync(reivindicado, arquivo); } catch {} return false; } // não encerrou (sem rede?): volta e tenta no próximo status
+  return codigo === 0;
+}
+async function varrerAbandonadas() {
+  if (!existsSync(PASTA)) return [];
+  const feitas = [];
+  for (const f of readdirSync(PASTA)) {
+    if (!f.endsWith(".json")) continue; const arquivo = join(PASTA, f); if (arquivo === ESTADO) continue;
+    let e; try { e = JSON.parse(readFileSync(arquivo, "utf8")); } catch { continue; }
+    if (ociosaDemais(e) && (await encerrarSozinha(arquivo, e))) feitas.push(e.cardName);
+  }
+  return feitas;
+}
+if (cmd === "status") {
+  const varridas = await varrerAbandonadas();
+  const propria = lerEstado();
+  if (ociosaDemais(propria) && (await encerrarSozinha(ESTADO, propria))) sair({ ligado: false, encerradaSozinha: true, cartao: propria.cardName, varridas, texto: `Sessão encerrada sozinha: ${fmtTempo(LIMITE_ENCERRA)} sem prompt (cartão "${propria.cardName}").` });
+  const e = lerEstado(); if (e && e.totalRodape == null) { try { const { GET: ler } = await import("./_api.mjs"); e.totalRodape = lerTotalRodape((await ler(`/cards/${e.cardId}`, { fields: "desc" })).desc); gravarEstado(e); } catch { /* sem token ou sem rede: mostra só esta sessão */ } } sair(e ? { ...resumoEstado(e), varridas, texto: `Cartão: ${e.cardName}\n${e.cardUrl}\nQuadro: ${e.boardName}\nInício: ${fmtHora(e.inicio)} · tempo trabalhado: ${fmtTempo(segundosAgora(e))} · na tarefa (todas as sessões): ${fmtTempo(totalTarefa(e))}\nArquivos mexidos: ${Object.keys(e.arquivos).length} (${e.pendentes.length} ainda não registrados)` } : { ligado: false, varridas, texto: "Nenhuma tarefa ligada nesta sessão." }); }
 if (cmd.startsWith("hook-") && !lerEstado()) process.exit(0);
 if (cmd === "hook-atividade") { const e = lerEstado(); contarAtividade(e); gravarEstado(e); process.exit(0); }
 if (cmd === "hook-arquivo") {
@@ -156,7 +188,7 @@ async function gemeoEmTarefas(card) {
 if (cmd === "relatorio") {
   const iq = args.indexOf("--quadro"); const quadroNome = iq >= 0 ? args[iq + 1] : QUADRO_TAREFAS;
   const postar = args.includes("--trello");
-  const livre = args.filter((a, i) => i !== iq && i !== iq + 1 && a !== "--trello");
+  const livre = args.filter((a, i) => (iq < 0 || (i !== iq && i !== iq + 1)) && a !== "--trello"); // sem --quadro, iq = -1 descartava o 1º argumento (ontem virava hoje)
   const hojeSP = () => new Date(agora() - 3 * 3600 * 1000).toISOString().slice(0, 10);
   let dia = livre[0] || "hoje";
   if (dia === "hoje") dia = hojeSP(); else if (dia === "ontem") dia = new Date(Date.parse(hojeSP() + "T12:00:00Z") - 86400000).toISOString().slice(0, 10);
@@ -164,13 +196,17 @@ if (cmd === "relatorio") {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dia)) falhar(`Dia inválido: ${dia}. Use hoje, ontem, DD/MM ou AAAA-MM-DD.`);
   const inicio = new Date(`${dia}T00:00:00-03:00`), fim = new Date(inicio.getTime() + 86400000);
   const q = await acharQuadro(quadroNome);
-  const acoes = await GET(`/boards/${q.id}/actions`, { filter: "commentCard", limit: 1000, since: inicio.toISOString(), before: fim.toISOString(), memberCreator: "true", memberCreator_fields: "fullName,username", fields: "data,date" });
+  const acoes = await GET(`/boards/${q.id}/actions`, { filter: "commentCard", limit: 1000, since: inicio.toISOString(), before: new Date(fim.getTime() + 86400000).toISOString(), memberCreator: "true", memberCreator_fields: "fullName,username", fields: "data,date" });
   const segs = (t) => { const m = t.match(/(?:(\d+)h )?(\d+)m/); return m ? Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 : 0; };
   const cartoes = new Map();
   for (const a of acoes.slice().reverse()) { // cronológico
     const t = a.data?.text ?? ""; const c = a.data?.card; if (!c) continue;
     const quem = a.memberCreator?.fullName ?? "?";
-    const hora = new Date(a.date).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
+    let hora = new Date(a.date).toLocaleTimeString("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" });
+    // encerrada sozinha (4 h sem prompt): vale no dia e na hora do último prompt, não no dia em que o comentário saiu
+    const up = /encerrada sozinha/.test(t) ? t.match(/último prompt (\d{2})\/(\d{2}),? (\d{2}:\d{2})/) : null;
+    if (up) { if (`${up[2]}-${up[1]}` !== dia.slice(5)) continue; hora = up[3]; }
+    else if (new Date(a.date) >= fim) continue; // dia seguinte: só entra o encerramento sozinho de sessão deste dia
     const sess = t.match(/\(sessão ([0-9a-f]{8}|local)\)/)?.[1] ?? "?";
     const k = c.id; if (!cartoes.has(k)) cartoes.set(k, { nome: c.name, link: `https://trello.com/c/${c.shortLink}`, pessoas: new Set(), sessoes: new Map(), notas: [], falas: [], arquivos: new Set(), segundos: 0 });
     const r = cartoes.get(k); r.pessoas.add(quem);
@@ -281,7 +317,7 @@ if (cmd === "hook-batida") {
   gravarEstado(e); process.exit(0);
 }
 if (cmd === "encerrar" || cmd === "hook-fim") {
-  const motivo = cmd === "hook-fim" ? "sessão do Claude Code encerrada" : args.join(" ").trim();
+  const motivo = args.join(" ").trim() || (cmd === "hook-fim" ? "sessão do Claude Code encerrada" : "");
   const arquivos = await registrarArquivos(e);
   const todos = Object.entries(e.arquivos).sort((a, b) => b[1] - a[1]);
   await comentar(e, `⏹ **Sessão encerrada** ${marcaSessao()} — ${fmtHora()}${motivo ? ` · ${motivo}` : ""}\n\n⏱ Tempo trabalhado nesta sessão: **${fmtTempo(segundosAgora(e))}** (de ${fmtHora(e.inicio)} até agora, parado após 20 min sem prompt)\n\n` +

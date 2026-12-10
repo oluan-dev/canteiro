@@ -6,7 +6,7 @@
       "name": "trello-canteiro",
       "source": "./plugins/trello-canteiro",
       "description": "O Trello dentro do Claude Code: escolha quadro, lista e cartão acima do prompt; a sessão registra tempo, arquivos, notas e responsável no cartão; relatório diário de horas.",
-      "version": "0.2.0"
+      "version": "0.2.1"
     }
   ]
 }

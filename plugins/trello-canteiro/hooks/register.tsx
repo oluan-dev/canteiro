@@ -19,7 +19,7 @@ const PASSO_A_PASSO = [
   '2. Escolher a tarefa: aperte "Trello: escolher tarefa" acima do prompt ou digite /trello. Escolha Quadro, Lista e Cartão e aperte Ligar.',
   '3. Trabalhe normalmente. A faixa verde mostra a tarefa, o tempo e os arquivos; tudo vai para o cartão sozinho (comentários, checklist de arquivos, sua foto).',
   '4. Nota: aperte Nota (ou /trello nota <texto>) ao concluir um passo. O Claude também registra notas sozinho.',
-  '5. Trocar ou Encerrar: botões na faixa, ou /trello encerrar. Fechar o Claude Code também encerra.',
+  '5. Trocar ou Encerrar: botões na faixa, ou /trello encerrar. Fechar o Claude Code também encerra, e 4 h sem prompt encerra sozinho.',
   '6. Cartão de outro quadro (Roadmap, LGPD): o trabalho vai para um cartão gêmeo no quadro Tarefas, ligado ao original.',
   '7. Relatório do dia: /trello relatorio (ou ontem, DD/MM; --trello posta no quadro): horas por tarefa e por pessoa.',
   'Cada sessão do Claude Code tem a sua tarefa; várias pessoas podem trabalhar no mesmo cartão. /trello ajuda mostra isto de novo.',
@@ -62,9 +62,11 @@ async function atualizarStatus($: EngineInterface): Promise<Ligado | null> {
   if (d.semToken) { await update($, semToken, () => String(d.chave ?? '')); return null }
   const novo: Ligado | null = d.ligado
     ? { cartao: String(d.cartao), url: String(d.url), quadro: String(d.quadro), lista: d.lista ? String(d.lista) : null, origem: d.origem ? String(d.origem) : null, segundos: Number(d.segundos), arquivos: Number(d.arquivos), notas: Number(d.notas ?? 0),
-        base: Number(d.segundosBase ?? d.segundos), ultimoEvento: Number(d.ultimoEvento ?? Date.now()), inicio: Number(d.inicio ?? Date.now()), totalTarefa: Number(d.totalTarefa ?? d.segundos), totalBase: Number(d.totalTarefa ?? d.segundos) - Number(d.segundos), limiteOcioso: Number(d.limiteOcioso ?? 900) }
+        base: Number(d.segundosBase ?? d.segundos), ultimoEvento: Number(d.ultimoEvento ?? Date.now()), inicio: Number(d.inicio ?? Date.now()), totalTarefa: Number(d.totalTarefa ?? d.segundos), totalBase: Number(d.totalTarefa ?? d.segundos) - Number(d.segundos), limiteOcioso: Number(d.limiteOcioso ?? 900), limiteEncerra: Number(d.limiteEncerra ?? 14400) }
     : null
   await update($, ligado, () => novo)
+  if (d.encerradaSozinha) $.ui.toast(`Trello: sessão encerrada sozinha, 4 h sem prompt (${corta(String(d.cartao ?? ''), 40)}).`)
+  if (Array.isArray(d.varridas) && d.varridas.length) $.ui.toast(`Trello: ${d.varridas.length} sessão(ões) abandonada(s) encerrada(s): ${d.varridas.map(String).join(', ').slice(0, 120)}`)
   if (novo) await update($, aviso, () => null)
   $.ui.status(novo ? `Trello: ${corta(novo.cartao, 50)} · ${tempo(novo.segundos)} nesta sessão · ${tempo(novo.totalTarefa)} na tarefa` : undefined)
   return novo
@@ -78,6 +80,8 @@ function tiquetaque(l: Ligado): Ligado {
 }
 // Regra do Luan (10/12/2026): só o prompt marca atividade; 20 minutos sem prompt, o relógio para (o motor usa o mesmo limite).
 const parado = (l: Ligado) => (Date.now() - l.ultimoEvento) / 1000 >= l.limiteOcioso
+// 4 h sem prompt: o motor encerra sozinho no próximo status; a faixa pede esse status assim que o limite passa.
+const encerrarSozinha = (l: Ligado) => (Date.now() - l.ultimoEvento) / 1000 >= l.limiteEncerra
 
 async function abrirEscolha($: EngineInterface, quadroId?: string): Promise<void> {
   const atual = await read($, escolha)
@@ -109,6 +113,7 @@ async function abrirEscolha($: EngineInterface, quadroId?: string): Promise<void
 
 async function encerrar($: EngineInterface, texto = ''): Promise<string> {
   const d = await motor($, ['encerrar', ...(texto ? [texto] : [])])
+  if (d.erro && /Nenhuma tarefa ligada/.test(String(d.erro))) { await update($, ligado, () => null); $.ui.status(undefined); return 'Trello: essa sessão já tinha sido encerrada (faixa limpa).' }
   if (d.erro) return `Trello: não encerrou (${d.erro}).`
   await update($, ligado, () => null)
   await update($, notaAberta, () => false)
@@ -158,7 +163,7 @@ export const register: Register = on => {
     await atualizarStatus($)
     // primeira vez nesta máquina: passo a passo na faixa até a pessoa apertar Entendi
     try { if (!(await $.store.get('tutorial-visto'))) await update($, tutorial, () => true) } catch { /* sem store */ }
-    $.clock.every(60000, () => { void update($, ligado, l => (l ? tiquetaque(l) : l)) })
+    $.clock.every(60000, () => { void (async () => { const l = await read($, ligado); if (l && encerrarSozinha(l)) await atualizarStatus($); else await update($, ligado, x => (x ? tiquetaque(x) : x)) })() })
     $.clock.every(5 * 60000, () => { void atualizarStatus($) })
     return next(e)
   })
@@ -306,7 +311,7 @@ export const register: Register = on => {
         <Box flexDirection="column" borderStyle="round" borderColor="green" paddingX={1}>
           <Text color="green">{linha1}</Text>
           <Text color={parado(l) ? 'yellow' : 'cyan'}>{corta(linhaTempo, largura)}</Text>
-          {parado(l) && <Text color="yellow">PARADO: 20 min sem prompt. O relógio volta no próximo prompt.</Text>}
+          {parado(l) && <Text color="yellow">PARADO: 20 min sem prompt. O relógio volta no próximo prompt; com 4 h sem prompt a sessão encerra sozinha.</Text>}
           <Text dimColor>{linha2}</Text>
           <Box gap={1}>
             <Button key="nota" label="Nota" onPress={() => { void update($, notaAberta, v => !v) }} />

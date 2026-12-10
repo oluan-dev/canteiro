@@ -13,6 +13,7 @@ export type Ligado = {
   totalTarefa: number
   totalBase: number
   limiteOcioso: number
+  limiteEncerra: number
 }
 export type Cartao = { id: string; nome: string; url: string }
 export type Lista = { id: string; nome: string; cartoes: Cartao[] }
