@@ -39,7 +39,7 @@ Faixa acima do prompt do Claude Code: você escolhe quadro, lista e cartão do T
 ## Como funciona por dentro
 
 - `hooks/register.tsx` desenha a faixa e chama o motor `motor/canteiro.mjs` (Node) com `--json`; `motor/chave.json` tem só a chave pública do app "Rangel OS Roadmap" no Trello; o token é de cada pessoa.
-- Estado de cada sessão em `~/.trello-cli/canteiro/<id da sessão>.json`. Tempo = atividade real, com pausas acima de 15 minutos descontadas.
+- Estado de cada sessão em `~/.trello-cli/canteiro/<id da sessão>.json`. Tempo = só enquanto há prompt: a contagem para 20 minutos depois do último prompt e volta no próximo (a faixa mostra PARADO).
 - No cartão: etiqueta 🟢 Em sessão, comentários (🟢 início · 📝 nota · 🔄 atualização · ⏹ encerramento, cada um com a marca da sessão), checklist 📁 Arquivos mexidos e a linha ⏱ Canteiro na descrição (soma o tempo de todas as sessões e pessoas). Etiqueta e foto só saem quando não resta sessão aberta.
 - Quadro de Tarefas padrão: "Rangel OS · Tarefas"; outro nome em `~/.trello-cli/canteiro.json` (`{"quadroTarefas": "..."}`).
 

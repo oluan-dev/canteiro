@@ -23,7 +23,8 @@ const cfg = existsSync(CONFIG) ? JSON.parse(readFileSync(CONFIG, "utf8")) : {};
 const QUADRO_TAREFAS = cfg.quadroTarefas || "Rangel OS · Tarefas";
 const LISTA_ANDAMENTO = /em andamento/i, LISTAS_DE_PARTIDA = /entrada|a fazer/i;
 const ETIQ_SESSAO = "🟢 Em sessão", CHECKLIST_ARQ = "📁 Arquivos mexidos (canteiro)", MARCA = "⏱ **Canteiro (Claude Code)**", GEMEO = "🔗 Gêmeo de:";
-const LIMITE_OCIOSO = 15 * 60, MAX_ITENS_CHECKLIST = 60;
+const LIMITE_OCIOSO = 20 * 60, // só o prompt do usuário marca atividade: 20 min sem prompt, o relógio para
+      MAX_ITENS_CHECKLIST = 60;
 
 const sair = (obj, codigo = 0) => { console.log(JSON_OUT ? JSON.stringify(obj) : (obj.texto ?? JSON.stringify(obj))); process.exit(codigo); };
 const falhar = (msg) => sair({ ok: false, erro: msg, texto: msg }, 1);
@@ -42,7 +43,8 @@ const fmtTempo = (s) => { s = Math.round(s); const h = Math.floor(s / 3600), m =
 const fmtHora = (t = agora()) => new Date(t).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 function contarAtividade(e) { const t = agora(); if (e.ultimoEvento) e.segundos += Math.min((t - e.ultimoEvento) / 1000, LIMITE_OCIOSO); e.ultimoEvento = t; }
 const segundosAgora = (e) => e.segundos + (e.ultimoEvento ? Math.min((agora() - e.ultimoEvento) / 1000, LIMITE_OCIOSO) : 0);
-const resumoEstado = (e) => ({ ligado: true, cartao: e.cardName, url: e.cardUrl, quadro: e.boardName, lista: e.listName ?? null, origem: e.origemUrl ?? null, inicio: e.inicio, segundos: Math.round(segundosAgora(e)), arquivos: Object.keys(e.arquivos).length, pendentes: e.pendentes.length, notas: e.notas ?? 0, sessao: SESSAO_CURTA });
+const totalTarefa = (e) => (e.totalRodape != null ? e.totalRodape + Math.max(0, segundosAgora(e) - (e.somadoNoRodape ?? 0)) : segundosAgora(e));
+const resumoEstado = (e) => ({ ligado: true, cartao: e.cardName, url: e.cardUrl, quadro: e.boardName, lista: e.listName ?? null, origem: e.origemUrl ?? null, inicio: e.inicio, segundos: Math.round(segundosAgora(e)), segundosBase: Math.round(e.segundos), ultimoEvento: e.ultimoEvento ?? null, totalTarefa: Math.round(totalTarefa(e)), limiteOcioso: LIMITE_OCIOSO, agora: agora(), arquivos: Object.keys(e.arquivos).length, pendentes: e.pendentes.length, notas: e.notas ?? 0, sessao: SESSAO_CURTA });
 
 // ---------- comandos que não precisam do Trello ----------
 if (cmd === "configurar") {
@@ -52,13 +54,13 @@ if (cmd === "configurar") {
   writeFileSync(join(pastaCfg, "config.json"), JSON.stringify({ apiKey: chave, token }, null, 2), { mode: 0o600 });
   sair({ ok: true, texto: "Token gravado. Conferindo..." });
 }
-if (cmd === "status") { const e = lerEstado(); sair(e ? { ...resumoEstado(e), texto: `Cartão: ${e.cardName}\n${e.cardUrl}\nQuadro: ${e.boardName}\nInício: ${fmtHora(e.inicio)} · tempo trabalhado: ${fmtTempo(segundosAgora(e))}\nArquivos mexidos: ${Object.keys(e.arquivos).length} (${e.pendentes.length} ainda não registrados)` } : { ligado: false, texto: "Nenhuma tarefa ligada nesta sessão." }); }
+if (cmd === "status") { const e = lerEstado(); sair(e ? { ...resumoEstado(e), texto: `Cartão: ${e.cardName}\n${e.cardUrl}\nQuadro: ${e.boardName}\nInício: ${fmtHora(e.inicio)} · tempo trabalhado: ${fmtTempo(segundosAgora(e))} · na tarefa (todas as sessões): ${fmtTempo(totalTarefa(e))}\nArquivos mexidos: ${Object.keys(e.arquivos).length} (${e.pendentes.length} ainda não registrados)` } : { ligado: false, texto: "Nenhuma tarefa ligada nesta sessão." }); }
 if (cmd.startsWith("hook-") && !lerEstado()) process.exit(0);
 if (cmd === "hook-atividade") { const e = lerEstado(); contarAtividade(e); gravarEstado(e); process.exit(0); }
 if (cmd === "hook-arquivo") {
   const e = lerEstado(); const p = DADOS_HOOK.tool_input?.file_path || DADOS_HOOK.tool_input?.notebook_path || DADOS_HOOK.file_path;
   if (p) { let rel = relative(RAIZ, p) || p; if (rel.startsWith("..")) rel = p; e.arquivos[rel] = (e.arquivos[rel] ?? 0) + 1; if (!e.pendentes.includes(rel)) e.pendentes.push(rel); }
-  contarAtividade(e); gravarEstado(e); process.exit(0);
+  gravarEstado(e); process.exit(0);
 }
 
 // ---------- Trello ----------
@@ -96,7 +98,7 @@ async function atualizarRodape(e, encerrando = false) {
   const totalAntes = m ? (Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60) : 0;
   const novoDesta = segundosAgora(e) - (e.somadoNoRodape ?? 0);
   const total = totalAntes + Math.max(0, novoDesta);
-  e.somadoNoRodape = segundosAgora(e);
+  e.somadoNoRodape = segundosAgora(e); e.totalRodape = total;
   const linha = `${MARCA} — tempo trabalhado: ${fmtTempo(total)} · arquivos: ${Object.keys(e.arquivos).length}+ · última atividade: ${fmtHora()} (${encerrando ? "sessão encerrada" : "em sessão"})`;
   await PUT(`/cards/${e.cardId}`, { desc: antes.replace(/\s+$/, "") + "\n\n" + linha });
 }
@@ -277,7 +279,7 @@ if (cmd === "encerrar" || cmd === "hook-fim") {
   const motivo = cmd === "hook-fim" ? "sessão do Claude Code encerrada" : args.join(" ").trim();
   const arquivos = await registrarArquivos(e);
   const todos = Object.entries(e.arquivos).sort((a, b) => b[1] - a[1]);
-  await comentar(e, `⏹ **Sessão encerrada** ${marcaSessao()} — ${fmtHora()}${motivo ? ` · ${motivo}` : ""}\n\n⏱ Tempo trabalhado nesta sessão: **${fmtTempo(segundosAgora(e))}** (de ${fmtHora(e.inicio)} até agora, pausas acima de 15 min descontadas)\n\n` +
+  await comentar(e, `⏹ **Sessão encerrada** ${marcaSessao()} — ${fmtHora()}${motivo ? ` · ${motivo}` : ""}\n\n⏱ Tempo trabalhado nesta sessão: **${fmtTempo(segundosAgora(e))}** (de ${fmtHora(e.inicio)} até agora, parado após 20 min sem prompt)\n\n` +
     (todos.length ? `📁 Arquivos mexidos (${todos.length}):\n${todos.slice(0, 40).map(([a, n]) => `- \`${a}\`${n > 1 ? ` ×${n}` : ""}`).join("\n")}${todos.length > 40 ? `\n- … e mais ${todos.length - 40}` : ""}` : "📁 Nenhum arquivo alterado nesta sessão."));
   await atualizarRodape(e, true);
   try {
