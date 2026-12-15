@@ -10,6 +10,6 @@ gaveta/.claude/**
 freio-emergencia.*
 
 .claude/**
-*.antes-acordar
+*.antes-*
 
 .git/**

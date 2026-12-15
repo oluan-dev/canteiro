@@ -73,17 +73,51 @@
 
     const sem = fechar(arvore, arrastado);
     if (!sem) return arvore;
-    const novo = achar(sem, alvo);
-    if (!novo) return arvore;
+    return achar(sem, alvo) ? encostar(sem, alvo, a.no, zona) : arvore;
+  }
+
+  // Poe o no `nova` num dos lados da sessao `alvo`. Devolve a nova raiz.
+  function encostar(arvore, alvo, nova, zona) {
+    const novo = achar(arvore, alvo);
     const antes = zona === 'esquerda' || zona === 'cima';
     const divisao = {
       tipo: 'divisao', id: novoId('d'), tam: 50,
       eixo: zona === 'esquerda' || zona === 'direita' ? 'linha' : 'coluna',
-      filhos: antes ? [a.no, novo.no] : [novo.no, a.no],
+      filhos: antes ? [nova, novo.no] : [novo.no, nova],
     };
     if (!novo.pai) return divisao;
     novo.pai.filhos[novo.indice] = divisao;
-    return sem;
+    return arvore;
+  }
+
+  // Sessao muda de guia em dois passos, porque as duas guias podem estar em
+  // listas diferentes (cada canteiro tem a sua). Tirar devolve a lista sem ela,
+  // o no e a guia de onde saiu; guia que ficou vazia sai da lista junto.
+  function tirarSessao(guias, id) {
+    const de = guias.find(g => g.raiz && achar(g.raiz, id));
+    if (!de) return null;
+    const { no } = achar(de.raiz, id);
+    const raiz = fechar(de.raiz, id);
+    if (!raiz) return { guias: guias.filter(g => g !== de), no, de, vazia: true };
+    de.raiz = raiz;
+    return { guias, no, de, vazia: false };
+  }
+
+  // Poe na guia `onde.guia`, ao lado de `onde.alvo` (ou da primeira sessao).
+  // Sem guia, a sessao vira guia propria no fim da lista, com o nome da guia de
+  // onde saiu; se era a unica de la, e a mesma guia que muda. Devolve a guia.
+  function porSessao(guias, tirada, onde = {}) {
+    const { no, de, vazia } = tirada;
+    const g = onde.guia && guias.find(x => x.id === onde.guia);
+    if (g) {
+      const alvo = onde.alvo && achar(g.raiz, onde.alvo) ? onde.alvo : primeira(g.raiz).id;
+      const zona = !onde.zona || onde.zona === 'centro' ? 'direita' : onde.zona;
+      g.raiz = encostar(g.raiz, alvo, no, zona);
+      return g;
+    }
+    const nova = vazia ? de : { id: novoId('g'), nome: de.nome, pasta: no.pasta, raiz: no };
+    guias.push(nova);
+    return nova;
   }
 
   function sessoes(no) {
@@ -152,7 +186,7 @@
 
   const api = {
     sessao, achar, dividir, fechar, mover, sessoes, primeira, valida, novoId,
-    reordenar, nomeDeTitulo, parada,
+    reordenar, nomeDeTitulo, parada, tirarSessao, porSessao,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.Arvore = api;

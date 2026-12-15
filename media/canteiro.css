@@ -218,7 +218,7 @@ button:focus-visible, .guia:focus-visible { outline: 1px solid var(--c-destaque)
 .primario:hover { filter: brightness(1.1); }
 
 /* ---------- mover painel ---------- */
-.sessao.arrastada { opacity: .45; }
+.sessao.arrastada, .item-sessao.arrastada { opacity: .45; }
 .sessao { position: relative; }
 .sessao[data-zona]::after {
   content: ''; position: absolute; pointer-events: none; z-index: 2;
@@ -491,6 +491,27 @@ body[data-estilo="lateral"] .paradas .item-parado { padding-left: 12px; }
 .item-contexto .bil { font-size: 11px; color: var(--c-texto-dim); }
 .item-contexto .acao { display: none; }
 .item-contexto:hover .acao, .item-contexto:focus-within .acao, .item-contexto .acao[data-acao="mudou"] { display: grid; }
+
+/* ---------- estilo guias: botão na barra e balão com a mesma lista ---------- */
+.canto-guias {
+  flex: 0 0 auto; display: flex; align-items: center; position: sticky; right: 0;
+  background: var(--c-barra-guias); border-left: 1px solid var(--c-borda);
+}
+.aba-contexto {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 5px; height: 34px; padding: 0 10px;
+  border: 0; background: transparent; color: var(--c-texto-dim); font: inherit; font-size: 12px;
+  white-space: nowrap; cursor: pointer;
+}
+.aba-contexto:hover, .aba-contexto[aria-expanded="true"] { background: var(--c-hover); color: var(--c-texto); }
+.aba-contexto .ic { display: grid; place-items: center; }
+.aba-contexto .qtd.novos {
+  padding: 1px 6px; border-radius: 8px; font-size: 11px; font-variant-numeric: tabular-nums;
+  background: var(--c-botao); color: var(--c-botao-texto);
+}
+.aba-contexto .qtd.novos[hidden] { display: none; }
+.balao-contexto { min-width: 300px; max-width: 460px; max-height: 60vh; overflow-y: auto; scrollbar-width: thin; }
+.balao-contexto .contexto { padding: 0 0 2px; }
+.balao-contexto .contexto-visto { margin-left: 10px; }
 
 /* ---------- janelinha de imagem (ver.js ou clique em caminho de imagem) ---------- */
 #janela-imagem {

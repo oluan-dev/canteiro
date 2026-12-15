@@ -73,7 +73,7 @@ function settingsDoRelator(caminhoRelator) {
   return {
     // /model e /effort nao sao evento de conversa: sem o refresh, a status
     // line so roda de novo na proxima mensagem e o rodape fica no antigo.
-    statusLine: { type: 'command', command: base + ' status', refreshInterval: 2 },
+    statusLine: { type: 'command', command: base + ' status', refreshInterval: 15 },
     hooks: {
       // SessionStart avisa na abertura qual conversa o claude criou: sem ele,
       // o painel so se registra depois da primeira troca de mensagens.
@@ -447,7 +447,23 @@ function horaDaFaxina(agora, ultima) {
   return agora.getDay() === 5 && agora.getHours() >= 14 && ultima !== dataLocal(agora);
 }
 
+// Imagem colada aparece na tela so como [Image #3]. A conversa salva guarda a
+// imagem e o numero dela: linha do arquivo -> { dado (base64), ext } ou null.
+const EXT_COLADA = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+function imagemColada(linha, n) {
+  if (!linha.includes('"imagePasteIds"')) return null;   // barato: quase toda linha para aqui
+  let d;
+  try { d = JSON.parse(linha); } catch (_) { return null; }
+  const i = Array.isArray(d.imagePasteIds) ? d.imagePasteIds.indexOf(n) : -1;
+  const partes = d.message && d.message.content;
+  if (i < 0 || !Array.isArray(partes)) return null;
+  const im = partes.filter(p => p && p.type === 'image')[i];
+  const ext = im && im.source && im.source.type === 'base64' && EXT_COLADA[im.source.media_type];
+  return ext ? { dado: im.source.data, ext } : null;
+}
+
 module.exports = {
+  imagemColada,
   resumoDaConversa, planoDaFaxina, juntarCanteiros, horaDaFaxina, dataLocal,
   podeSubir, freioAbrir, reordenarNoLugar, paraFechar,
   LISTA_MODELOS, linhaDeComando, settingsDoRelator, escolherPorta, pythonDoDitado, shellDaSessao, argsDoShell,

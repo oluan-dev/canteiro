@@ -38,6 +38,15 @@ Na primeira vez, o macOS pede acesso ao microfone para o VS Code.
 - **Faxina de sexta**: apaga canteiros vazios e junta os repetidos. Nenhuma conversa é apagada.
 - **Economia de memória**: sessão parada há 30 minutos dorme e retoma no clique (`canteiro.dormirMinutos`); há um teto de sessões vivas (`canteiro.maxSessoes`).
 
+## Novidades da 0.44 até a 0.50
+
+- **Sessão muda de pasta ou de canteiro** sem parar: arraste a linha dela na barra lateral, ou clique com o botão direito e escolha o destino. O botão direito vale também entre janelas do VS Code.
+- **Texto marcado no prompt**: Delete apaga, digitar ou colar troca, `Cmd+X` recorta e `Cmd+C` copia.
+- **Imagem colada**: clique em `[Image #1]` na conversa para ver, depois de enviada.
+- **Mudanças lado a lado**: quando o Claude pede permissão para editar, o antes e o depois abrem no editor. ✓ aceita, ✕ recusa, e dá para corrigir antes de aceitar.
+- **O Claude enxerga o editor**: arquivo aberto, trecho selecionado e erros do VS Code, em todas as sessões ao mesmo tempo e sem a extensão oficial. `canteiro.compartilharEditor` desliga o arquivo e o trecho.
+- **`Alt+K`** (`Option+K`) no editor põe `@arquivo#L5-10` no prompt da última sessão em que você clicou.
+
 ## Por que existe
 
 Rodar várias sessões do Claude Code no terminal integrado do VS Code vira bagunça: cada projeto num terminal solto, nenhum aviso quando uma sessão termina de responder, e um *Reload Window* derruba tudo o que estava rodando. O Canteiro agrupa as sessões por pasta, avisa quando alguma precisa de você e mantém os processos vivos num servidor próprio, fora da extensão, para que recarregar a janela não interrompa nada.

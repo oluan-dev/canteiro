@@ -369,3 +369,15 @@ test('teto cheio: lista as paradas ha mais tempo primeiro, a mais parada marcada
   assert.strictEqual(itens[0].label, '#7 chatbot-oluan');
   assert.deepStrictEqual(itens.map(i => i.description), ['parada há 2 h 10 min', 'parada há 5 min', 'mexeu agora']);
 });
+
+test('imagem colada sai da conversa pelo numero', () => {
+  const { imagemColada } = require('../lib');
+  const img = (t, d) => ({ type: 'image', source: { type: 'base64', media_type: t, data: d } });
+  const l = JSON.stringify({ imagePasteIds: [3, 4], message: { content: [{ type: 'text', text: 'x' }, img('image/png', 'AA'), img('image/jpeg', 'BB')] } });
+  assert.deepStrictEqual(imagemColada(l, 4), { dado: 'BB', ext: 'jpg' });
+  assert.deepStrictEqual(imagemColada(l, 3), { dado: 'AA', ext: 'png' });
+  assert.strictEqual(imagemColada(l, 1), null);
+  assert.strictEqual(imagemColada('{"imagePasteIds"', 1), null);
+  assert.strictEqual(imagemColada(JSON.stringify({ imagePasteIds: [1], message: { content: 'x' } }), 1), null);
+});
+

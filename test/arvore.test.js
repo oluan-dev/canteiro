@@ -137,3 +137,45 @@ test('mover para si mesmo ou para id inexistente nao mexe na arvore', () => {
   assert.strictEqual(A.mover(raiz, 'a', 'zzz', 'direita'), raiz);
   assert.strictEqual(A.mover(s('a'), 'a', 'a', 'centro').id, 'a');
 });
+
+// ---------- sessao mudando de guia ----------
+
+const guia = (id, raiz) => ({ id, nome: 'Guia ' + id, pasta: '/p/' + id, raiz });
+const no = id => ({ tipo: 'sessao', id, pasta: '/p/' + id, conversa: 'c-' + id });
+const par = (a, b) => ({ tipo: 'divisao', id: 'd' + a + b, eixo: 'linha', tam: 50, filhos: [no(a), no(b)] });
+const ids = g => A.sessoes(g.raiz).map(s => s.id);
+
+test('sessao entra em outra guia e a guia de origem segue com as irmas', () => {
+  const t = A.tirarSessao([guia('g1', par('a', 'b')), guia('g2', no('c'))], 'a');
+  const g = A.porSessao(t.guias, t, { guia: 'g2' });
+  assert.strictEqual(g.id, 'g2');
+  assert.deepStrictEqual(t.guias.map(ids), [['b'], ['c', 'a']]);
+  assert.strictEqual(A.achar(g.raiz, 'a').no.conversa, 'c-a');
+  assert.ok(t.guias.every(x => A.valida(x.raiz)));
+});
+
+test('zona diz de que lado do alvo ela entra', () => {
+  const t = A.tirarSessao([guia('g1', no('a')), guia('g2', par('c', 'd'))], 'a');
+  const g = A.porSessao(t.guias, t, { guia: 'g2', alvo: 'd', zona: 'cima' });
+  assert.deepStrictEqual(ids(g), ['c', 'a', 'd']);
+  assert.strictEqual(A.achar(g.raiz, 'a').pai.eixo, 'coluna');
+  assert.deepStrictEqual(t.guias.map(x => x.id), ['g2']);   // g1 esvaziou
+});
+
+test('sem guia de destino vira guia propria; a ultima da guia leva a guia inteira', () => {
+  const t = A.tirarSessao([guia('g1', par('a', 'b'))], 'a');
+  const nova = A.porSessao(t.guias, t);
+  assert.notStrictEqual(nova.id, 'g1');
+  assert.strictEqual(nova.nome, 'Guia g1');
+  assert.deepStrictEqual(t.guias.map(ids), [['b'], ['a']]);
+
+  const u = A.tirarSessao([guia('g9', no('z'))], 'z');
+  const outroCanteiro = [];
+  assert.strictEqual(A.porSessao(outroCanteiro, u).id, 'g9');
+  assert.deepStrictEqual(u.guias, []);
+  assert.deepStrictEqual(outroCanteiro.map(ids), [['z']]);
+});
+
+test('sessao desconhecida nao mexe em nada', () => {
+  assert.strictEqual(A.tirarSessao([guia('g1', no('a'))], 'zzz'), null);
+});

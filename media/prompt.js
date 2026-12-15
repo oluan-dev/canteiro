@@ -55,7 +55,42 @@
     }
   }
 
-  const api = { caixa, posicao, setas, regua, textoOsc52 };
+  // Selecao feita pelo claude -> celulas { ini, fim } (fim fica de fora).
+  // `a` e `b` sao as celulas onde o mouse desceu e soltou; `texto`, o que o
+  // claude copiou. O texto manda: no duplo clique as duas celulas sao a mesma.
+  // Sem ele, ou com texto de fora do campo junto, valem as celulas, cortadas ao
+  // campo (o mouse que solta abaixo do campo vai ate o fim dele).
+  function trecho(linhas, cx, a, b, texto) {
+    const celulas = [];
+    for (let y = cx.topo; y <= cx.fim; y++) {
+      for (let x = INICIO; x < linhas[y].trimEnd().length; x++) if (/\S/.test(linhas[y][x])) celulas.push({ x, y });
+    }
+    const [p, q] = a.y < b.y || (a.y === b.y && a.x <= b.x) ? [a, b] : [b, a];
+    // O triplo clique marca a linha toda, com o ❯ da frente.
+    const busca = String(texto || '').replace(/\s+/g, '').replace(/^❯/, '');
+    const tudo = celulas.map(c => linhas[c.y][c.x]).join('');
+    const alvo = posicao(linhas, cx, p.x, p.y);
+    let melhor = null;
+    for (let i = busca ? tudo.indexOf(busca) : -1; i >= 0; i = tudo.indexOf(busca, i + 1)) {
+      const ini = celulas[i], fim = celulas[i + busca.length - 1];
+      const comeco = posicao(linhas, cx, ini.x, ini.y), final = posicao(linhas, cx, fim.x, fim.y);
+      const longe = alvo < comeco ? comeco - alvo : Math.max(0, alvo - final);
+      if (!melhor || longe < melhor.longe) melhor = { longe, ini: { ...ini }, fim: { x: fim.x + 1, y: fim.y } };
+    }
+    if (melhor) {   // espacos nas pontas tambem foram marcados
+      const { ini, fim } = melhor;
+      for (let n = /^ */.exec(texto)[0].length; n > 0 && ini.x > INICIO && /\s/.test(linhas[ini.y][ini.x - 1]); n--) ini.x--;
+      for (let n = / *$/.exec(texto)[0].length; n > 0 && /\s/.test(linhas[fim.y][fim.x] || ''); n--) fim.x++;
+      return { ini, fim };
+    }
+    if (a.x === b.x && a.y === b.y) return null;
+    return {
+      ini: p.y < cx.topo ? { x: INICIO, y: cx.topo } : { x: p.x, y: p.y },
+      fim: q.y > cx.fim ? { x: INICIO + tamanho(linhas[cx.fim]), y: cx.fim } : { x: q.x, y: q.y },
+    };
+  }
+
+  const api = { trecho, caixa, posicao, setas, regua, textoOsc52 };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.Prompt = api;
 })(typeof window !== 'undefined' ? window : globalThis);

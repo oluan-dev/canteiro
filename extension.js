@@ -3,21 +3,25 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const cp = require('child_process');
+const readline = require('readline');
+const Editor = require('./editor');
 const {
   LISTA_MODELOS, linhaDeComando, settingsDoRelator, escolherPorta, pythonDoDitado, shellDaSessao, argsDoShell,
   caminhosParaColar, nomeSeguro, migrarEstado, nomeLivre, salvoMaisNovo, numerar,
   recusouRetomar, rodandoAoFundo, canteirosParaReabrir, acharPorAlvo,
-  resolverCaminho, ehTexto, freioAbrir, reordenarNoLugar, podeSubir, paraFechar,
+  imagemColada, resolverCaminho, ehTexto, freioAbrir, reordenarNoLugar, podeSubir, paraFechar,
   resumoDaConversa, planoDaFaxina, juntarCanteiros, horaDaFaxina, dataLocal,
 } = require('./lib');
 const Arvore = require('./media/arvore.js');
 const Pip = require('./pip.js');
 const Cliente = require('./cliente.js');
 const Ctx = require('./contexto.js');
+const Mudanca = require('./mudanca.js');
 
 const TIPO_PAINEL = 'canteiro';
 const CHAVE_ESTADO = 'canteiro.canteiros';
 const CHAVE_ESTILO = 'canteiro.estilo';
+const CHAVE_PORTA = 'canteiro.portaPonte';
 const CHAVE_LARGURA = 'canteiro.larguraLateral'; // px da barra lateral, em todas as janelas
 const CHAVE_ATIVA_TODOS = 'canteiro.guiaAtivaTodos';
 const CHAVE_CADERNO = 'canteiro.caderno';     // conversas colhidas, para retomar
@@ -44,6 +48,10 @@ const numeros = new Map();          // sessaoId -> numero (ver numerar)
 let proximoNumero = 1;
 const abas = new Map();             // canteiroId -> { painel, pronto, fila }
 const sessoes = new Map();          // sessaoId -> { pty, buffer, canteiro }
+let copiaSua = null;                 // promessa do texto que estava copiado (ver guardarCopia)
+let copiaQuando = 0;
+let ponte = null;                    // ligacao do claude com o editor (editor.js)
+let emFoco = null;                   // ultima sessao em que voce clicou ou digitou
 let dirEstado = null;
 let arquivoSettings = null;
 let arquivoBackup = null;
@@ -62,6 +70,7 @@ function config() {
   return { comando: c.get('comando', 'claude').trim(), shell: shellDaSessao(c.get('shell', '')) };
 }
 
+// So se a ponte do Canteiro nao subiu: a da extensao oficial, se houver.
 // A extensao do Claude Code anota em ~/.claude/ide/<porta>.lock a porta que a
 // CLI usa para abrir diff no editor e ler a selecao. O terminal do VS Code
 // recebe essa porta em CLAUDE_CODE_SSE_PORT; aqui achamos a da nossa janela.
@@ -107,9 +116,10 @@ function conversaExiste(transcrito) {
 
 function ambiente(id) {
   const env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'vscode' };
-  const porta = portaIde();
+  const porta = (ponte && ponte.porta()) || portaIde();
   if (porta) env.CLAUDE_CODE_SSE_PORT = porta;
   env.CLAUDE_CODE_AUTO_CONNECT_IDE = 'true';
+  env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL = 'true';   // a ponte e nossa: nao instalar a extensao oficial
   env.CANTEIRO_SESSAO = id;
   env.CANTEIRO_ESTADO = dirEstado;
   env.CANTEIRO_VER = path.join(__dirname, 'ver.js');   // node "$CANTEIRO_VER" a.png: imagem na janelinha
@@ -426,6 +436,28 @@ function mostrarImagens(id, caminhos) {
   return true;
 }
 
+// Clique em [Image #3]: tira a imagem da conversa salva. Vira arquivo
+// temporario para a janelinha e o visualizador tratarem como outra qualquer.
+async function abrirColada(id, n) {
+  const g = canteiros.flatMap(c => c.guias || []).find(x => x.raiz && Arvore.achar(x.raiz, id));
+  const no = g && Arvore.achar(g.raiz, id);
+  let im = null;
+  try {
+    const linhas = readline.createInterface({ input: fs.createReadStream(no.transcrito), crlfDelay: Infinity });
+    for await (const l of linhas) im = imagemColada(l, n) || im;   // numero repetido: vale a ultima
+  } catch (_) { /* sessao sem conversa salva ainda */ }
+  registrarLink('colada ' + id + ' #' + n + (im ? ' ok' : ' NAO ACHOU'));
+  if (!im) {
+    vscode.window.setStatusBarMessage('$(warning) Canteiro: a imagem ' + n + ' só abre depois de enviada', 5000);
+    return;
+  }
+  const dir = path.join(os.tmpdir(), 'canteiro-imagens');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const cheio = path.join(dir, nomeSeguro(id) + '-imagem-' + n + '.' + im.ext);
+  fs.writeFileSync(cheio, Buffer.from(im.dado, 'base64'), { mode: 0o600 });
+  mostrarImagens(id, [cheio]);
+}
+
 // Caminho clicado no terminal: texto abre no editor (na linha, se vier :12),
 // imagem na janelinha, o resto no programa padrao. Nome solto e procurado nas
 // pastas que aparecem na tela logo acima (`perto`), depois na pasta da sessao
@@ -551,15 +583,56 @@ async function digitarQuandoPronto(id, texto, enter) {
 // sessao como se ele tivesse digitado -- ele VE chegar e ve a sessao
 // responder. O resultado volta em _entrada.ack.json, porque sem confirmacao
 // ela ja disse "mandei" para sessao que nunca recebeu nada.
+// Cada janela do VS Code roda o seu Canteiro, e todas vigiam o mesmo
+// _entrada.json. Antes a primeira que lia apagava o pedido e respondia so com
+// as sessoes DELA: com tres janelas abertas a Nina via um terco das sessoes, e
+// pedido para sessao de outra janela voltava "nenhuma sessao casa".
+// Agora: (1) cada janela publica as suas em _vivas-<pid>.json, e a Nina junta;
+// (2) pedido feito por id so e atendido pela janela dona -- as outras nem
+// apagam o arquivo nem respondem, para nao atropelar o ack da dona.
+function publicarVivas() {
+  if (!dirEstado) return;
+  try {
+    gravarAtomico('_vivas-' + process.pid + '.json', {
+      pid: process.pid, quando: Date.now(),
+      janela: (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath).join(' | '),
+      // Para onde uma sessao de outra janela pode ir: os canteiros que aparecem nesta.
+      canteiros: (estiloGlobal === 'guias' ? canteiros : naLista()).map(c => ({ id: c.id, nome: c.nome })),
+      sessoes: sessoesVivas(), dormindo: sessoesVivas(true).filter(s => !sessoes.has(s.id)),
+    });
+  } catch (_) { /* proxima volta */ }
+}
+function apagarVivas() {
+  if (!dirEstado) return;
+  try { fs.unlinkSync(path.join(dirEstado, '_vivas-' + process.pid + '.json')); } catch (_) { /* ja saiu */ }
+}
+
+// O widget da mesa pede para ver uma sessao (`oque: 'focar'`, com `porId`): a
+// aba do canteiro vem para a frente com ela na tela. A janela do VS Code quem
+// levanta e o widget, abrindo a pasta que vai na resposta; so vai quando ha uma
+// pasta so, porque abrir uma de varias criaria janela nova.
+function mostrarDeFora(id) {
+  const c = canteiroDe(donoDaSessao(id));
+  if (!c) return { ok: false, erro: 'essa sessao nao esta em nenhum canteiro' };
+  abrirCanteiro(contextoGlobal, c);
+  enviar(estiloGlobal === 'guias' ? c.id : TODOS, { t: 'focarSessao', id });
+  const pastas = vscode.workspace.workspaceFolders || [];
+  return { ok: true, id, janela: pastas.length === 1 && !vscode.workspace.workspaceFile ? pastas[0].uri.fsPath : '' };
+}
+
 function atenderEntrada() {
   const arq = path.join(dirEstado, '_entrada.json');
   const pedido = lerJson(arq);
-  try { fs.unlinkSync(arq); } catch (_) { /* ja saiu */ }
   if (!pedido) return;
+  // Pedido por id de painel: so a janela que tem esse painel (vivo ou dormindo).
+  // (`porId` vem da Nina; quem manda sem ele segue o jeito antigo.)
+  if (pedido.porId && !sessoesVivas(true).some(s => s.id === pedido.alvo)) return;
+  try { fs.unlinkSync(arq); } catch (_) { return; /* outra janela levou */ }
   const ack = dados => gravarAtomico('_entrada.ack.json',
     { pedido: pedido.id || '', quando: Date.now(), ...dados });
 
   if (pedido.oque === 'listar') return ack({ ok: true, sessoes: sessoesVivas() });
+  if (pedido.oque === 'focar') return ack(mostrarDeFora(pedido.alvo));
 
   const texto = String(pedido.texto || '');
   if (!texto.trim()) return ack({ ok: false, erro: 'pedido sem texto' });
@@ -622,6 +695,7 @@ function vigiarEstado(contexto) {
         esperas.delete(nome);
         if (nome === '_entrada.json') return atenderEntrada();
         if (nome.startsWith('_entrada.')) return;      // o ack e nosso
+        if (nome.startsWith('_muda-')) return mudanca && mudanca.atender(nome);
         const [id, tipo] = nome.split('.');
         const s = sessoes.get(id);
         if (!s) return;
@@ -887,10 +961,7 @@ function aplicarFaxina(escolha) {
   for (const s of sessoes.values()) if (remapa.has(s.canteiro)) s.canteiro = remapa.get(s.canteiro);
   void salvar();
   atualizarTodos();
-  for (const id of ficaram) {
-    const aba = abas.get(id);
-    if (aba && aba.pronto) aba.painel.webview.postMessage(estadoDoCanteiro(canteiroDe(id)));
-  }
+  for (const id of ficaram) postarEstado(id);
   // Colher fica com a tela: ela fecha o painel e guarda no caderno.
   const porAba = new Map();
   for (const i of escolha.filter(x => x.colher)) {
@@ -991,8 +1062,19 @@ function tirarDaLista(canteiroId) {
 
 // Canteiro novo, renomeado ou apagado: a aba unica redesenha com a lista nova.
 function atualizarTodos() {
-  const aba = abas.get(TODOS);
-  if (aba && aba.pronto) aba.painel.webview.postMessage({ ...estadoTodos(), ...extrasDoEstado() });
+  postarEstado(TODOS);
+}
+
+// Todo estado sai numerado e a tela devolve o numero ao salvar. Um 'salvar' que
+// saiu dela antes de o estado novo chegar traria de volta a sessao que acabou
+// de mudar de canteiro (ou apagaria a que acabou de entrar): esse e ignorado.
+// manter: a tela continua mostrando o que voce estava olhando.
+function postarEstado(id, manter = false) {
+  const aba = abas.get(id);
+  if (!aba || !aba.pronto) return;
+  aba.versao = (aba.versao || 0) + 1;
+  const estado = id === TODOS ? { ...estadoTodos(), ...extrasDoEstado() } : estadoDoCanteiro(canteiroDe(id));
+  aba.painel.webview.postMessage({ ...estado, v: aba.versao, manter });
 }
 
 function estadoDoCanteiro(c) {
@@ -1001,21 +1083,107 @@ function estadoDoCanteiro(c) {
 
 // Estilo guias: a pasta sai da aba de um canteiro e entra na do outro. Os
 // processos seguem vivos; a aba de destino reanexa quando desenhar a pasta.
-function moverGuiaDeCanteiro(origem, destino, guiaId) {
+// `caiu` ({ alvo, antes }) so vem do arrasto entre barras: a pasta entra no
+// lugar onde o mouse soltou e fica a pasta da vez, que e para ela que voce
+// esta olhando. Pelo clique direito nao ha onde: entra no fim e o destino
+// continua mostrando o que mostrava.
+function moverGuiaDeCanteiro(origem, destino, guiaId, caiu = null) {
   const g = (origem.guias || []).find(x => x.id === guiaId);
   if (!g) return;
   origem.guias = origem.guias.filter(x => x !== g);
   if (origem.guiaAtiva === guiaId) origem.guiaAtiva = origem.guias[0] ? origem.guias[0].id : null;
   destino.guias = [...(destino.guias || []), g];
+  if (caiu) {
+    if (caiu.alvo) destino.guias = Arvore.reordenar(destino.guias, guiaId, caiu.alvo, !!caiu.antes);
+    destino.guiaAtiva = guiaId;
+  }
   for (const no of Arvore.sessoes(g.raiz)) {
     const s = sessoes.get(no.id);
     if (s) s.canteiro = destino.id;
   }
   void salvar();
-  for (const c of [origem, destino]) {
-    const aba = abas.get(c.id);
-    if (aba && aba.pronto) aba.painel.webview.postMessage(estadoDoCanteiro(c));
+  for (const c of [origem, destino]) postarEstado(c.id);
+}
+
+// Estilo guias: uma sessao so sai da aba de um canteiro e entra na do outro,
+// viva. `onde` ({ guia, alvo, zona }) vem do arrasto, e ai o destino mostra a
+// sessao; pelo clique direito ela vira pasta propria no fim e ele nao muda.
+function moverSessaoDeCanteiro(origem, destino, id, onde = null) {
+  const tirada = Arvore.tirarSessao(origem.guias || [], id);
+  if (!tirada) return;
+  origem.guias = tirada.guias;
+  if (!origem.guias.some(g => g.id === origem.guiaAtiva)) origem.guiaAtiva = origem.guias[0] ? origem.guias[0].id : null;
+  destino.guias = [...(destino.guias || [])];
+  const g = Arvore.porSessao(destino.guias, tirada, onde || {});
+  if (onde || !destino.guiaAtiva) destino.guiaAtiva = g.id;
+  const s = sessoes.get(id);
+  if (s) s.canteiro = destino.id;
+  void salvar();
+  for (const c of [origem, destino]) postarEstado(c.id);
+  if (onde) enviar(destino.id, { t: 'focarSessao', id });
+}
+
+// ---------- sessao mudando de janela do VS Code (mudanca.js) ----------
+
+let mudanca = null;
+
+const nomeDaJanela = j => path.basename(String(j.janela || '').split(' | ')[0]) || 'sem pasta';
+
+function ligarMudanca() {
+  mudanca = Mudanca.criar({
+    dir: dirEstado, pid: process.pid,
+    copia: copiaDaSessao, receber: receberDeFora, soltar: soltarParaFora,
+    avisar: texto => vscode.window.showWarningMessage('Canteiro: ' + texto),
+  });
+}
+
+function copiaDaSessao(id) {
+  for (const c of canteiros) {
+    for (const g of c.guias || []) {
+      const achado = g.raiz && Arvore.achar(g.raiz, id);
+      if (achado) return { no: achado.no, de: { nome: g.nome, pasta: g.pasta } };
+    }
   }
+  return null;
+}
+
+// Guarda aqui a sessao que veio de outra janela. Devolve se ficou guardada; so
+// com isso a outra solta a dela.
+function receberDeFora({ id, sessao, canteiro, onde }) {
+  if (donoDaSessao(id)) return true;
+  const destino = canteiroDe(canteiro);
+  if (!destino || !sessao || !Arvore.valida(sessao.no) || sessao.no.tipo !== 'sessao' || sessao.no.id !== id) return false;
+  // O numero e de cada janela; a janela flutuante ficou na outra.
+  const { num, flutuando, pedido, ...no } = sessao.no;
+  no.usada = Date.now();
+  destino.guias = [...(destino.guias || [])];
+  const g = Arvore.porSessao(destino.guias, { no, de: sessao.de, vazia: false }, onde || {});
+  g.aberta = true;
+  destino.listaAberta = true;
+  if (estiloGlobal !== 'guias') destino.naLista = true;
+  if (onde || !destino.guiaAtiva) destino.guiaAtiva = g.id;
+  proximoNumero = numerar(canteiros, numeros, proximoNumero).proximo;
+  void salvar();
+  const aba = estiloGlobal === 'guias' ? destino.id : TODOS;
+  postarEstado(aba, true);
+  if (onde) enviar(aba, { t: 'focarSessao', id });
+  void atualizarResumo(id, no.transcrito);
+  return true;
+}
+
+// Ja mora na outra janela: sai desta sem encostar no claude, que segue no servidor.
+function soltarParaFora(id) {
+  const origem = canteiroDe(donoDaSessao(id));
+  if (!origem) return;
+  origem.guias = Arvore.tirarSessao(origem.guias, id).guias;
+  if (!origem.guias.some(g => g.id === origem.guiaAtiva)) origem.guiaAtiva = origem.guias[0] ? origem.guias[0].id : null;
+  if (ditado && ditado.id === id) pararDitado();
+  const s = sessoes.get(id);
+  sessoes.delete(id);
+  if (s && s.pty.desligar) s.pty.desligar();
+  if (Pip.abertas().includes(id)) Pip.fechar(id);
+  void salvar();
+  postarEstado(estiloGlobal === 'guias' ? origem.id : TODOS, true);
 }
 
 function extrasDoEstado() {
@@ -1066,6 +1234,18 @@ function enviar(canteiroId, msg) {
     return;
   }
   aba.painel.webview.postMessage(msg);
+}
+
+// Trecho selecionado no editor vira @arquivo#L5-10 no prompt da sessao em foco.
+function citarNoPrompt() {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed || ed.document.uri.scheme !== 'file') return;
+  const s = emFoco && sessoes.get(emFoco);
+  if (!s) return vscode.window.showWarningMessage('Canteiro: clique primeiro na sessão que vai receber o trecho.');
+  const g = canteiros.flatMap(c => c.guias || []).find(q => q.raiz && Arvore.achar(q.raiz, emFoco));
+  const no = g && Arvore.achar(g.raiz, emFoco);
+  s.pty.write('\x1b[200~' + Editor.citacao(ed, no && (no.pasta || g.pasta)) + '\x1b[201~');
+  vscode.window.setStatusBarMessage('$(check) Canteiro: trecho no prompt', 3000);
 }
 
 function pastaBase() {
@@ -1167,7 +1347,7 @@ function montar(contexto, canteiro, painel) {
       case 'pronto': {
         const aba = abas.get(canteiro.id);
         aba.pronto = true;
-        aba.painel.webview.postMessage(unica ? { ...estadoTodos(), ...extrasDoEstado() } : estadoDoCanteiro(c));
+        postarEstado(canteiro.id);
         const pendentes = aba.fila;
         aba.fila = [];
         pendentes.forEach(m => aba.painel.webview.postMessage(m));
@@ -1210,6 +1390,7 @@ function montar(contexto, canteiro, painel) {
         if (ditado && ditado.campo) pararDitado(true);
         break;
       case 'salvar': {
+        if (msg.v !== (abas.get(canteiro.id) || {}).versao) break;   // ver postarEstado
         if (unica) {
           distribuirGuias(msg.guias);
           ligarContexto();
@@ -1250,13 +1431,45 @@ function montar(contexto, canteiro, painel) {
         if (nova && msg.pedido) void subindo.then(() => digitarQuandoPronto(msg.id, String(msg.pedido), true));
         break;
       }
+      case 'foco':
+        emFoco = msg.id;
+        break;
       case 'entrada': {
+        emFoco = msg.id;
         const s = sessoes.get(msg.id);
         if (s) s.pty.write(msg.dados);
         // Enter (Shift+Enter chega como ESC+Enter) na sessao do ditado: enviou, desliga.
         if (ditado && ditado.id === msg.id && msg.dados === '\r') pararDitado(true);
         break;
       }
+      // Marcar texto no campo do prompt: o claude copia o trecho sozinho e
+      // apagaria o que voce tinha copiado para colar por cima. Guarda quando o
+      // botao desce e devolve quando a copia dele aparece. So texto.
+      case 'guardarCopia':
+        // Segundo clique do duplo: o claude ja pode ter copiado; vale a primeira leitura.
+        if (!copiaSua || Date.now() - copiaQuando > 1000) copiaSua = vscode.env.clipboard.readText();
+        copiaQuando = Date.now();
+        break;
+      case 'devolverCopia': {
+        const minha = copiaSua;
+        const antes = minha ? await minha : '';
+        if (!antes || antes === msg.texto) break;
+        // Ate o fim do prazo, mesmo depois de devolver: ele pode copiar de novo.
+        for (const fim = Date.now() + 2500; Date.now() < fim && copiaSua === minha;) {
+          if (await vscode.env.clipboard.readText() === msg.texto && copiaSua === minha) {
+            await vscode.env.clipboard.writeText(antes);
+          }
+          await new Promise(r => setTimeout(r, 60));
+        }
+        break;
+      }
+      case 'copiaDeAntes':   // colou antes da devolucao
+        painel.webview.postMessage({ t: 'copiaDeAntes', id: msg.id, texto: copiaSua ? await copiaSua : '' });
+        break;
+      case 'copiarCampo':
+        copiaSua = null;   // agora e voce copiando: nao devolver a antiga
+        if (msg.texto) await vscode.env.clipboard.writeText(msg.texto);
+        break;
       case 'tamanho': {
         const s = sessoes.get(msg.id);
         if (s && msg.cols > 1 && msg.rows > 1) {
@@ -1360,7 +1573,7 @@ function montar(contexto, canteiro, painel) {
               const r = sessoes.get(id);
               if (r) { try { r.pty.resize(cols, rows); } catch (_) { /* saindo */ } }
             },
-            fechou: id => enviar(canteiro.id, { t: 'pipFechou', id }),
+            fechou: id => enviar(donoDaSessao(id) || canteiro.id, { t: 'pipFechou', id }),
             falhou: erro => vscode.window.showErrorMessage(
               'Canteiro: a janela flutuante nao abriu (' + erro.message + ').' + (process.platform === 'win32' ? ' Precisa de Python com pywebview.' : '')),
           });
@@ -1411,6 +1624,54 @@ function montar(contexto, canteiro, painel) {
         if (destino) moverGuiaDeCanteiro(c, destino, g.id);
         break;
       }
+      case 'receberGuia': {
+        // Pasta arrastada da barra de outro canteiro (as duas abas a vista no
+        // editor dividido). Esta aba e o destino; a origem sai do estado.
+        if (unica) break;
+        const origem = canteiroDe(donoDaGuia(msg.guia));
+        if (!origem || origem.id === c.id) break;
+        moverGuiaDeCanteiro(origem, c, msg.guia, { alvo: msg.alvo, antes: msg.antes });
+        break;
+      }
+      case 'moverSessao': {
+        const origem = canteiroDe(donoDaSessao(msg.id));
+        if (!origem) break;
+        // Na aba unica so os canteiros que estao nela: noutro a sessao sumiria.
+        const outros = (unica ? naLista() : canteiros).filter(x => x.id !== origem.id);
+        const itens = outros.map(x => ({ label: '$(layout) ' + x.nome, description: `${(x.guias || []).length} pasta(s)`, id: x.id }));
+        for (const j of mudanca ? mudanca.janelas() : []) {
+          if (!j.canteiros.length) continue;
+          itens.push({ label: 'Janela ' + nomeDaJanela(j), kind: vscode.QuickPickItemKind.Separator },
+            ...j.canteiros.map(x => ({ label: '$(empty-window) ' + x.nome, description: 'janela ' + nomeDaJanela(j), id: x.id, janela: j.pid })));
+        }
+        if (!itens.length) {
+          vscode.window.showInformationMessage('Canteiro: não há outro canteiro, nem nesta janela nem em outra. Crie um com "Novo canteiro".');
+          break;
+        }
+        const escolha = await vscode.window.showQuickPick(itens,
+          { placeHolder: 'Mover esta sessão para qual canteiro?', matchOnDescription: true });
+        if (escolha && escolha.janela) {
+          mudanca.levar(msg.id, escolha.janela, escolha.id);
+          break;
+        }
+        const destino = escolha && canteiroDe(escolha.id);
+        if (!destino) break;
+        if (unica) enviar(TODOS, { t: 'levarSessao', id: msg.id, canteiro: destino.id });
+        else moverSessaoDeCanteiro(origem, destino, msg.id);
+        break;
+      }
+      case 'receberSessao': {
+        // Sessao arrastada de outra aba ou de outra janela; esta e o destino.
+        const origem = canteiroDe(donoDaSessao(msg.id));
+        if (!origem) {   // de outra janela do VS Code
+          const alvo = unica ? donoDaGuia(msg.guia) || msg.canteiro : c.id;
+          if (mudanca && alvo) mudanca.pedir(msg.id, alvo, { guia: msg.guia, alvo: msg.alvo, zona: msg.zona });
+          break;
+        }
+        if (unica || origem.id === c.id) break;
+        moverSessaoDeCanteiro(origem, c, msg.id, { guia: msg.guia, alvo: msg.alvo, zona: msg.zona });
+        break;
+      }
       case 'ordemCanteiros':
         canteiros = reordenarNoLugar(canteiros, msg.ids || []);
         await salvar();
@@ -1422,6 +1683,9 @@ function montar(contexto, canteiro, painel) {
         break;
       case 'abrirCaminho':
         await abrirCaminho(msg.caminho, msg.base, msg.perto, msg.id);
+        break;
+      case 'abrirColada':
+        if (Number.isInteger(msg.n)) await abrirColada(msg.id, msg.n);
         break;
       case 'abrirLink':
         // So http(s) e sem espaco/controle: vai como argumento para o Windows.
@@ -1677,6 +1941,18 @@ async function activate(contexto) {
 
   ligarGaveta(contexto);
 
+  // Antes da primeira sessao: a porta vai no ambiente dela. A mesma de antes
+  // do reload, porque a sessao viva so conhece aquela.
+  try {
+    ponte = Editor.iniciar(contexto, dirConfigClaude());
+    const porta = await ponte.ligar(contexto.workspaceState.get(CHAVE_PORTA, 0));
+    void contexto.workspaceState.update(CHAVE_PORTA, porta);
+  } catch (erro) {
+    ponte = null;
+    console.error('Canteiro: sem ponte com o editor: ' + erro.message);
+  }
+  contexto.subscriptions.push(vscode.commands.registerCommand('canteiro.citar', citarNoPrompt));
+
   const salvo = salvoMaisNovo(contexto.workspaceState.get(CHAVE_ESTADO, null), arquivoBackup && lerBackup());
   canteiros = migrarEstado(salvo, novoId);
   proximoNumero = numerar(canteiros, numeros, (salvo && salvo.proximoNumero) || 1).proximo;
@@ -1696,7 +1972,11 @@ async function activate(contexto) {
     const relator = path.join(guarda, 'relator.js');
     fs.copyFileSync(path.join(contexto.extensionPath, 'relator.js'), relator);
     fs.writeFileSync(arquivoSettings, JSON.stringify(settingsDoRelator(relator), null, 2));
+    ligarMudanca();
     vigiarEstado(contexto);
+    publicarVivas();
+    const relogio = setInterval(() => { publicarVivas(); mudanca.varrer(); }, 5000);
+    contexto.subscriptions.push({ dispose: () => { clearInterval(relogio); apagarVivas(); } });
   } catch (erro) {
     // Sem isso as sessoes rodam igual, so sem modelo real e sem avisos.
     arquivoSettings = null;
@@ -1824,6 +2104,7 @@ async function activate(contexto) {
 // Sair do VS Code deixa as sessoes rodando no servidor; elas voltam na
 // proxima abertura. O servidor se encerra sozinho depois de meia hora vazio.
 function deactivate() {
+  apagarVivas();
   if (ditado) ditado.proc.kill();
   Pip.fecharTudo();
   if (contexto_) contexto_.parar();

@@ -2,9 +2,8 @@
   "name": "canteiro",
   "displayName": "Canteiro",
   "description": "Guias por pasta com sessões do Claude Code em painéis divisíveis.",
-  "version": "0.43.0",
+  "version": "0.50.0",
   "publisher": "oluan-dev",
-  "repository": "github:oluan-dev/canteiro",
   "license": "MIT",
   "engines": {
     "vscode": "^1.92.0"
@@ -62,6 +61,23 @@
         "title": "Faxina de sexta",
         "category": "Canteiro",
         "icon": "$(trash)"
+      },
+      {
+        "command": "canteiro.aceitarMudanca",
+        "title": "Aceitar mudança",
+        "category": "Canteiro",
+        "icon": "$(check)"
+      },
+      {
+        "command": "canteiro.recusarMudanca",
+        "title": "Recusar mudança",
+        "category": "Canteiro",
+        "icon": "$(close)"
+      },
+      {
+        "command": "canteiro.citar",
+        "title": "Citar no prompt do Canteiro",
+        "category": "Canteiro"
       }
     ],
     "menus": {
@@ -90,6 +106,16 @@
           "command": "canteiro.novo",
           "group": "navigation@102",
           "when": "activeWebviewPanelId == canteiro"
+        },
+        {
+          "command": "canteiro.aceitarMudanca",
+          "group": "navigation@1",
+          "when": "resourceScheme == canteiro-mudanca"
+        },
+        {
+          "command": "canteiro.recusarMudanca",
+          "group": "navigation@2",
+          "when": "resourceScheme == canteiro-mudanca"
         }
       ],
       "explorer/context": [
@@ -97,6 +123,23 @@
           "command": "canteiro.novaGuia",
           "group": "navigation@30",
           "when": "explorerResourceIsFolder"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "canteiro.citar",
+          "group": "navigation@90",
+          "when": "resourceScheme == file"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "canteiro.aceitarMudanca",
+          "when": "resourceScheme == canteiro-mudanca"
+        },
+        {
+          "command": "canteiro.recusarMudanca",
+          "when": "resourceScheme == canteiro-mudanca"
         }
       ]
     },
@@ -108,6 +151,11 @@
       {
         "command": "canteiro.flutuar",
         "key": "ctrl+alt+shift+c"
+      },
+      {
+        "command": "canteiro.citar",
+        "key": "alt+k",
+        "when": "editorTextFocus && resourceScheme == file"
       }
     ],
     "configuration": {
@@ -178,6 +226,11 @@
           "default": 7,
           "minimum": 1,
           "description": "Conversa sem pedido seu e sem clique seu há tantos dias sai da barra lateral e vai para Paradas, no fim dela. Clicar nela em Paradas traz de volta."
+        },
+        "canteiro.compartilharEditor": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mandar para o claude qual arquivo está aberto e o trecho selecionado no editor, junto com cada pedido."
         }
       }
     }
@@ -190,5 +243,6 @@
     "@vscode/vsce": "^3.6.0",
     "@xterm/addon-fit": "0.10.0",
     "@xterm/xterm": "5.5.0"
-  }
+  },
+  "repository": "github:oluan-dev/canteiro"
 }

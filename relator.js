@@ -17,7 +17,7 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', d => { entrada += d; });
 process.stdin.on('end', () => {
   if (modo === 'status') {
-    // O refresh roda a cada 2 s: so grava (e acorda a extensao) se mudou.
+    // O refresh roda a cada 15 s: so grava (e acorda a extensao) se mudou.
     const st = lerStatus(entrada);
     if (st && !igualAoGravado(st)) gravar(id + '.status.json', st);
     repassarStatus(entrada);
