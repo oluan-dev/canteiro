@@ -1575,7 +1575,8 @@ function montar(contexto, canteiro, painel) {
             },
             fechou: id => enviar(donoDaSessao(id) || canteiro.id, { t: 'pipFechou', id }),
             falhou: erro => vscode.window.showErrorMessage(
-              'Canteiro: a janela flutuante nao abriu (' + erro.message + ').' + (process.platform === 'win32' ? ' Precisa de Python com pywebview.' : '')),
+              'Canteiro: a janela flutuante nao abriu (' + erro.message + ').' + (process.platform === 'win32' ? ' Precisa de Python com pywebview.'
+                : process.platform === 'linux' ? ' Precisa dos pacotes python3-gi e gir1.2-webkit2-4.1.' : '')),
           });
         } catch (erro) {
           vscode.window.showErrorMessage('Canteiro: ponte do PiP nao subiu: ' + erro.message);

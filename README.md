@@ -24,6 +24,28 @@ python3 -m venv ~/.canteiro-ditado
 
 Na primeira vez, o macOS pede acesso ao microfone para o VS Code.
 
+## Instalar no Linux
+
+Testado no Linux Mint 22 (Xfce, X11). Precisa do VS Code 1.92 ou mais novo, do Claude Code (`claude`) e do Node.js (`node`). Instale o `.vsix` como no Mac, acima.
+
+O shell de cada sessão é o seu shell de login. Imagem copiada se cola com `Ctrl+V`, sem precisar de `xclip`. A gaveta lateral só existe no Windows.
+
+**Janela flutuante:** usa o GTK e o WebKit do sistema. No Ubuntu, Mint e Debian, se faltar algo:
+
+```bash
+sudo apt install python3-gi gir1.2-webkit2-4.1
+```
+
+**Ditado por voz (opcional):** precisa do `parec` (pacote `pulseaudio-utils`) ou do `arecord` (`alsa-utils`).
+
+```bash
+sudo apt install python3-venv
+python3 -m venv ~/.canteiro-ditado
+~/.canteiro-ditado/bin/pip install faster-whisper
+```
+
+Se aparecer que o microfone está estourando, baixe o volume de entrada nas configurações de som.
+
 > O resto deste guia foi escrito para a versão de Windows (0.19) e ainda vale para o uso geral. O que mudou desde então está em [Novidades](#novidades-da-019-até-a-043).
 
 ## Novidades da 0.19 até a 0.43
@@ -38,8 +60,9 @@ Na primeira vez, o macOS pede acesso ao microfone para o VS Code.
 - **Faxina de sexta**: apaga canteiros vazios e junta os repetidos. Nenhuma conversa é apagada.
 - **Economia de memória**: sessão parada há 30 minutos dorme e retoma no clique (`canteiro.dormirMinutos`); há um teto de sessões vivas (`canteiro.maxSessoes`).
 
-## Novidades da 0.44 até a 0.50
+## Novidades da 0.44 até a 0.51
 
+- **Suporte ao Linux** (0.51): janela flutuante, ditado e colar imagem.
 - **Sessão muda de pasta ou de canteiro** sem parar: arraste a linha dela na barra lateral, ou clique com o botão direito e escolha o destino. O botão direito vale também entre janelas do VS Code.
 - **Texto marcado no prompt**: Delete apaga, digitar ou colar troca, `Cmd+X` recorta e `Cmd+C` copia.
 - **Imagem colada**: clique em `[Image #1]` na conversa para ver, depois de enviada.
@@ -194,7 +217,7 @@ A resposta volta em `_entrada.ack.json`, com `ok`, o erro ou a sessão escolhida
 
 | Item | Versão / detalhe | Para quê |
 |---|---|---|
-| macOS ou Windows | macOS 12 ou mais novo para a janela flutuante; Windows 10 ou 11 | A gaveta só existe no Windows. Veja [Limitações](#limitações). |
+| macOS, Windows ou Linux | macOS 12 ou mais novo para a janela flutuante; Windows 10 ou 11; Linux com GTK 3 e WebKitGTK 4.1 | A gaveta só existe no Windows. Veja [Limitações](#limitações). |
 | VS Code | 1.92 ou mais novo | A extensão. O `node-pty` usado vem dentro do próprio VS Code. |
 | Claude Code (CLI) | `claude` no `PATH` | O que roda em cada sessão (configurável). |
 | Node.js | `node` no `PATH` | O Claude chama `node relator.js` para status line e hooks. Para os testes, Node 21 ou mais novo (o `npm test` usa glob no `node --test`). |
@@ -307,7 +330,7 @@ Abra com `Ctrl+,` e busque por **Canteiro**.
 | `canteiro.reabrir` | `true` | | Reabre sozinho os canteiros que estavam abertos quando a janela foi fechada. |
 | `canteiro.avisos` | `true` | | Mostra a notificação do VS Code quando uma sessão que você não está olhando termina de responder ou espera você. |
 | `canteiro.som` | `true` | | Toca um bipe curto junto do aviso. |
-| `canteiro.shell` | vazio: PowerShell no Windows, zsh no Mac | máquina | Shell de cada sessão. |
+| `canteiro.shell` | vazio: PowerShell no Windows, o shell de login no Mac e no Linux | máquina | Shell de cada sessão. |
 | `canteiro.gaveta` | `true` | | Abre a gaveta lateral do VS Code junto com a janela. Precisa de Python com pywebview e pillow. |
 
 ### Por que `comando` e `shell` só valem na configuração do usuário

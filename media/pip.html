@@ -78,6 +78,9 @@
   }
   html.mac #estado:not(.morta) { color: #73c991; }
   html.mac { background: transparent; --vidro: rgba(20, 24, 31, .6); --fundo-term: rgba(12, 16, 22, .72); }
+  /* Sem desfoque atras da janela no Linux: fundo quase fechado, senao o texto some. */
+  html.linux { --vidro: rgba(20, 24, 31, .9); --fundo-term: rgba(12, 16, 22, .6); }
+  html.linux body { border-radius: 12px; }
   svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.5;
         stroke-linecap: round; stroke-linejoin: round; }
 </style>

@@ -8,9 +8,11 @@ transcrever o que ja tinha ouvido.
     python ditado.py [nome do microfone | arquivo.wav para teste]
 """
 import array
+import collections
 import math
 import os
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,14 +22,15 @@ import wave
 # <Jarvis>\venv-tts\Scripts\python.exe -> <Jarvis>
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(sys.executable))))
 MAC = sys.platform == 'darwin'
-if MAC:
+LINUX = sys.platform.startswith('linux')
+if MAC or LINUX:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ouvido_mac as ouvido  # noqa: E402
 else:
     from nina import ouvido  # noqa: E402
 
 sys.stdout.reconfigure(encoding='utf-8')
-SEM_JANELA = 0 if MAC else 0x08000000
+SEM_JANELA = 0 if MAC or LINUX else 0x08000000
 TAXA = 16000
 BLOCO = 480                                # 30 ms de audio
 PAUSA = round(ouvido.PAUSA * 1000 / 30)    # blocos calados que fecham a frase
@@ -36,7 +39,17 @@ LIMITE = 30 * 1000 // 30                   # frase de mais de 30 s e cortada ali
 # ponytail: limiar fixo. A sala deu -66 dB de media e -45 de pico no microfone USB
 # (26/11); o -32 da Nina foi medido no celular. Se cortar fala baixa, medir o
 # fundo no primeiro segundo e somar uma margem.
-LIMIAR = -45 if MAC else -40
+LIMIAR = -45 if MAC or LINUX else -40
+
+
+MARGEM = 10                                # dB acima do fundo que ja contam como fala (Linux)
+
+
+def limiar_do(fundo):
+    """Limiar pelo ruido da sala: no Linux cada notebook vem com um ganho diferente."""
+    if not LINUX or len(fundo) < 15:
+        return LIMIAR
+    return min(max(sorted(fundo)[len(fundo) // 10] + MARGEM, LIMIAR), -12)
 
 
 def diga(linha):
@@ -124,6 +137,23 @@ def abrir_mac(alvo):
     return ler
 
 
+def abrir_linux(alvo):
+    """No Linux: o proprio servidor de som (PipeWire ou PulseAudio) grava e converte."""
+    if shutil.which('parec'):
+        cmd = ['parec', '--rate=%d' % TAXA, '--channels=1', '--format=s16le', '--latency-msec=30',
+               '--client-name=Canteiro', *(['--device=' + alvo] if alvo else [])]
+    elif shutil.which('arecord'):
+        cmd = ['arecord', '-q', '-t', 'raw', '-f', 'S16_LE', '-r', str(TAXA), '-c', '1',
+               *(['-D', alvo] if alvo else [])]
+    else:
+        raise RuntimeError('falta o parec (pacote pulseaudio-utils) ou o arecord (alsa-utils)')
+    diga('#microfone ' + (alvo or 'padrão do sistema'))
+    ff = subprocess.Popen(cmd, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    # Quem chamou fechou a entrada: acabou o ditado.
+    threading.Thread(target=lambda: (sys.stdin.read(), ff.kill()), daemon=True).start()
+    return ff
+
+
 def abrir_ffmpeg(alvo):
     """No Windows: devolve (ffmpeg, teste), ou None sem microfone."""
     teste = os.path.isfile(alvo)
@@ -149,9 +179,13 @@ def abrir_ffmpeg(alvo):
 def main():
     alvo = sys.argv[1] if len(sys.argv) > 1 else ''
     ff = None
-    if MAC:
+    if MAC or LINUX:
         try:
-            ler = abrir_mac(alvo)
+            if LINUX and not os.path.isfile(alvo):
+                ff, teste = abrir_linux(alvo), False
+                ler = lambda: ff.stdout.read(BLOCO * 2)
+            else:
+                ler = abrir_mac(alvo)
         except Exception as erro:
             diga('#erro não abri o microfone: ' + str(erro))
             return
@@ -166,9 +200,17 @@ def main():
     trabalho.start()
 
     antes, fala, calado = [], None, 0
+    fundo, vistos, estourados = collections.deque(maxlen=300), 0, 0    # 9 s de volume
     while len(dados := ler()) == BLOCO * 2:
         bloco = array.array('h', dados)
-        alto = volume(bloco) > LIMIAR
+        fundo.append(volume(bloco))
+        alto = fundo[-1] > limiar_do(fundo)
+        if LINUX and vistos < 100:
+            vistos += 1
+            estourados += max(bloco) >= 32700 or min(bloco) <= -32700
+            if vistos == 100 and estourados > 50:
+                diga('#erro o microfone está estourando. Baixe o volume de entrada nas '
+                     'configurações de som (uns 20%) e ligue o ditado de novo.')
         if fala is None:
             antes = (antes + [bloco])[-ANTES:]
             if alto:
@@ -183,8 +225,8 @@ def main():
         fila.put(wav(fala))
     fila.put(None)
     trabalho.join()
-    if ff and ff.poll() not in (None, 0) and not teste and ff.returncode != 1:
-        diga('#erro o microfone parou (ffmpeg saiu com %s)' % ff.returncode)
+    if ff and ff.poll() not in (None, 0, -9) and not teste and (LINUX or ff.returncode != 1):
+        diga('#erro o microfone parou (%s saiu com %s)' % (os.path.basename(ff.args[0]), ff.returncode))
 
 
 if __name__ == '__main__':

@@ -111,7 +111,7 @@
       const img = document.createElement('img');
       img.src = im.dado;
       img.alt = im.caminho;
-      img.title = NO_MAC ? 'Abrir no visualizador do Mac' : 'Abrir no visualizador do Windows';
+      img.title = NO_LINUX ? 'Abrir no visualizador de imagens' : NO_MAC ? 'Abrir no visualizador do Mac' : 'Abrir no visualizador do Windows';
       img.onclick = () => vscode.postMessage({ t: 'abrirCaminho', caminho: im.caminho, base: '', perto: [] });
       const nome = document.createElement('figcaption');
       nome.textContent = im.caminho.split(/[\\/]/).pop();
@@ -216,6 +216,7 @@
 
   // No Mac, imagem no claude e Ctrl+V (no Windows, Alt+V) e copiar e Cmd+C.
   const NO_MAC = /Mac/i.test(navigator.platform);
+  const NO_LINUX = /Linux/i.test(navigator.platform);
 
   // Aspas, parenteses e vírgula param o caminho; :12:3 no fim e linha:coluna.
   const EXT = 'md|markdown|txt|log|json|jsonl|yml|yaml|toml|ini|cfg|env|csv|tsv|js|cjs|mjs|jsx|ts|tsx|py|pyw|sh|bash|ps1|psm1|bat|cmd|go|rs|java|kt|rb|php|c|h|cpp|hpp|cs|sql|html|htm|css|scss|vue|svelte|png|jpg|jpeg|gif|svg|webp|bmp|ico|tif|tiff|heic|psd|pdf|zip|7z|rar|gz|tar|vsix|base|canvas|doc|docx|xls|xlsx|xlsm|ppt|pptx|odt|ods|odp|rtf|mp4|mov|mkv|avi|webm|mp3|wav|ogg|m4a|xml|jsonc|ipynb|lua|dart|swift|exe|msi|apk|db|sqlite';
@@ -806,7 +807,11 @@
       if (temTexto) return; // texto segue o caminho normal do xterm
       ev.preventDefault();
       ev.stopPropagation();
-      vscode.postMessage({ t: 'entrada', id: sessao.id, dados: NO_MAC ? '\x16' : '\x1bv' });
+      // No Linux o claude so le imagem copiada com xclip ou wl-paste instalado:
+      // vai o arquivo, pelo mesmo caminho de quem solta um no painel.
+      const fotos = NO_LINUX ? itens.filter(i => i.kind === 'file').map(i => i.getAsFile()).filter(Boolean) : [];
+      if (fotos.length) return void mandarArquivos(sessao, reg, fotos);
+      vscode.postMessage({ t: 'entrada', id: sessao.id, dados: NO_MAC || NO_LINUX ? '\x16' : '\x1bv' });
     }, true);
 
     const host = reg.host;
@@ -849,15 +854,19 @@
 
       // Vindo do Explorador do Windows: o webview nao ve o caminho, so o
       // conteudo. O host grava numa pasta temporaria e cola esse caminho.
-      for (const arq of [...dt.files]) {
-        if (arq.size > LIMITE_SOLTAR) {
-          reg.term.write('\r\n\x1b[33m' + arq.name + ' passa de 25 MB, nao foi anexado.\x1b[0m\r\n');
-          continue;
-        }
-        const base64 = paraBase64(new Uint8Array(await arq.arrayBuffer()));
-        vscode.postMessage({ t: 'soltarArquivo', id: sessao.id, nome: arq.name, base64 });
-      }
+      await mandarArquivos(sessao, reg, [...dt.files]);
     }, true);
+  }
+
+  async function mandarArquivos(sessao, reg, arquivos) {
+    for (const arq of arquivos) {
+      if (arq.size > LIMITE_SOLTAR) {
+        reg.term.write('\r\n\x1b[33m' + arq.name + ' passa de 25 MB, nao foi anexado.\x1b[0m\r\n');
+        continue;
+      }
+      const base64 = paraBase64(new Uint8Array(await arq.arrayBuffer()));
+      vscode.postMessage({ t: 'soltarArquivo', id: sessao.id, nome: arq.name || 'foto.png', base64 });
+    }
   }
 
   const LIMITE_SOLTAR = 25 * 1024 * 1024;

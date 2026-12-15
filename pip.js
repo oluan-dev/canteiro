@@ -10,6 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn } = require('child_process');
+const { pythonDoSistema } = require('./lib');
 
 // A janela roda sem console: sem isto, erro de Python some sem deixar rastro.
 const LOG = path.join(os.tmpdir(), 'canteiro-pip.log');
@@ -180,10 +181,13 @@ async function abrir(sessaoId, novosGanchos) {
   const url = `http://127.0.0.1:${porta}/p/${encodeURIComponent(sessaoId)}?k=${chave}`;
   const saida = fs.openSync(LOG, 'a');
   const mac = process.platform === 'darwin';
-  const script = path.join(ganchos.raiz, 'pip', ...(mac ? ['mac', 'canteiro-pip'] : ['pip.pyw']));
+  const linux = process.platform === 'linux';
+  const script = path.join(ganchos.raiz, 'pip', ...(mac ? ['mac', 'canteiro-pip'] : linux ? ['linux', 'pip.py'] : ['pip.pyw']));
   // O .vsix pode perder a permissao de executar.
   if (mac) { try { fs.chmodSync(script, 0o755); } catch (_) { /* o spawn avisa */ } }
-  const [programa, args] = mac ? [script, [url, String(janelas.size * 28)]] : ['pythonw', [script, url]];
+  const desloc = String(janelas.size * 28);
+  const [programa, args] = mac ? [script, [url, desloc]]
+    : linux ? [pythonDoSistema(), [script, url, desloc]] : ['pythonw', [script, url]];
   const proc = spawn(programa, args, {
     detached: true, windowsHide: true, stdio: ['ignore', saida, saida],
   });

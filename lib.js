@@ -41,15 +41,21 @@ function linhaDeComando(comando, modelo, esforco, arquivoSettings, sessaoId, ret
 }
 
 // Shell de cada sessao. Vazio = o do sistema: PowerShell no Windows, o shell
-// de login (zsh) no Mac. 'powershell.exe' vindo de config antiga nao vale fora
+// de login no Mac (zsh) e no Linux (bash). 'powershell.exe' vindo de config antiga nao vale fora
 // do Windows.
 function shellDaSessao(pedido, plataforma = process.platform, env = process.env) {
   const s = String(pedido || '').trim();
   if (plataforma === 'win32') return s || 'powershell.exe';
-  return s && !/\.exe$/i.test(s) ? s : (env.SHELL || '/bin/zsh');
+  return s && !/\.exe$/i.test(s) ? s : (env.SHELL || (plataforma === 'linux' ? '/bin/bash' : '/bin/zsh'));
 }
 
-// Python do ditado. O caminho do Windows (.exe) nao vale no Mac: la e o venv
+// Python das janelas no Linux: o da distribuicao, que e quem enxerga o GTK.
+// O 'python3' do PATH pode ser de um pyenv ou venv, sem o gi.
+function pythonDoSistema(existe = require('fs').existsSync) {
+  return existe('/usr/bin/python3') ? '/usr/bin/python3' : 'python3';
+}
+
+// Python do ditado. O caminho do Windows (.exe) nao vale no Mac nem no Linux: la e o venv
 // ~/.canteiro-ditado (ver ouvido_mac.py).
 function pythonDoDitado(pedido, plataforma = process.platform, casa = require('os').homedir()) {
   const s = String(pedido || '').trim();
@@ -466,7 +472,7 @@ module.exports = {
   imagemColada,
   resumoDaConversa, planoDaFaxina, juntarCanteiros, horaDaFaxina, dataLocal,
   podeSubir, freioAbrir, reordenarNoLugar, paraFechar,
-  LISTA_MODELOS, linhaDeComando, settingsDoRelator, escolherPorta, pythonDoDitado, shellDaSessao, argsDoShell,
+  LISTA_MODELOS, linhaDeComando, settingsDoRelator, escolherPorta, pythonDoDitado, pythonDoSistema, shellDaSessao, argsDoShell,
   caminhosParaColar, nomeSeguro, migrarEstado, nomeLivre, salvoMaisNovo, UUID,
   semEnfeite, acharPorAlvo, numerar,
   recusouRetomar, rodandoAoFundo, canteirosParaReabrir,
