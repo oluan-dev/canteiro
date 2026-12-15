@@ -8,7 +8,7 @@ Serve para quem usa o Claude Code em vários projetos ao mesmo tempo e quer ver 
 
 Precisa do [VS Code](https://code.visualstudio.com) 1.92 ou mais novo, do Claude Code (`claude` no Terminal) e do Node.js (`node`).
 
-1. Baixe o `canteiro-0.43.0.vsix` na [página de versões](https://github.com/oluan-dev/canteiro/releases/latest).
+1. Baixe o `canteiro-0.50.0.vsix` na [página de versões](https://github.com/oluan-dev/canteiro/releases/latest).
 2. No VS Code, `Cmd+Shift+P` → **Extensions: Install from VSIX…** → escolha o arquivo.
 3. Recarregue a janela (`Cmd+Shift+P` → **Developer: Reload Window**).
 4. Clique em **Canteiro** na barra de status, ou aperte `Ctrl+Option+C`.

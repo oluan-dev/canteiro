@@ -13,3 +13,7 @@ freio-emergencia.*
 *.antes-*
 
 .git/**
+
+claude/**
+plugins/**
+.claude-plugin/**
